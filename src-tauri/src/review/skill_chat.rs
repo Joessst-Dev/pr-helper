@@ -238,16 +238,24 @@ async fn fetch_default_branch(
     }
 }
 
-/// The clone and commit an earlier turn read, if they are still there. Using them needs
-/// nothing from the forge, so a rate limit or a flaky network doesn't cost the code.
-async fn earlier_source(svc: &Service, input: &SkillChatInput) -> Option<(PathBuf, Source)> {
-    let (repo, sha) = (input.base_repo.as_ref()?, input.base_sha.as_ref()?);
-    let bare_repo = svc.cache.bare_path(&input.server_id, repo);
+/// The clone and commit an earlier turn read of `repo`, if they are still there. Using them
+/// needs nothing from the forge, so a rate limit or a flaky network doesn't cost the code.
+async fn earlier_source(
+    svc: &Service,
+    input: &SkillChatInput,
+    repo: &str,
+) -> Option<(PathBuf, Source)> {
+    let (base_repo, sha) = (input.base_repo.as_ref()?, input.base_sha.as_ref()?);
+    // The prompt names `repo`, so the code must be from it.
+    if !repo.eq_ignore_ascii_case(base_repo) {
+        return None;
+    }
+    let bare_repo = svc.cache.bare_path(&input.server_id, base_repo);
     if !svc.cache.has_commit(&bare_repo, sha).await {
         return None;
     }
     let source = Source {
-        repo: repo.clone(),
+        repo: base_repo.clone(),
         sha: sha.clone(),
     };
     Some((bare_repo, source))
@@ -290,7 +298,7 @@ async fn check_out(
     cancel: &CancellationToken,
     on_fetch: &(dyn Fn(bool) + Send + Sync),
 ) -> AppResult<Checkout> {
-    let (bare_repo, source) = match earlier_source(svc, input).await {
+    let (bare_repo, source) = match earlier_source(svc, input, repo).await {
         Some(earlier) => earlier,
         None => latest_source(svc, &input.server_id, repo, cancel, on_fetch).await?,
     };

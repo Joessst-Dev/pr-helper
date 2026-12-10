@@ -869,6 +869,13 @@ async fn skill_chat_reads_the_default_branch() {
     assert_eq!(again.code_error, None);
     assert_eq!(fetches(), first, "no second fetch");
 
+    // An earlier commit of one repository is never read for another one.
+    let mut other = input.clone();
+    other.repo = Some("acme/other".into());
+    let drifted = h.svc.skill_chat_turn(&other, "chat-drift").await.unwrap();
+    assert_eq!(drifted.commit, None);
+    assert!(drifted.code_error.unwrap().contains("rate limited"));
+
     // A repository that can't be fetched still gets an answer, and says why it has no code.
     h.recorded.lock().unwrap().lookups_fail = false;
     input.base_sha = None;
