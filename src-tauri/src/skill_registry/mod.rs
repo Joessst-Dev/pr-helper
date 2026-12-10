@@ -263,13 +263,12 @@ pub async fn preview(
     source: &str,
     slug: &str,
 ) -> AppResult<RegistryPreview> {
-    let latest = registry.fetch(source, slug).await?;
-    let files = latest
-        .files
-        .iter()
+    let mut latest = registry.fetch(source, slug).await?;
+    let files = std::mem::take(&mut latest.files)
+        .into_iter()
         .map(|f| RegistryPreviewFile {
-            path: f.path.clone(),
-            content: f.content.clone(),
+            path: f.path,
+            content: f.content,
             change: None,
         })
         .collect();
