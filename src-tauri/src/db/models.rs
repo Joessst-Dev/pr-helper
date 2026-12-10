@@ -559,8 +559,33 @@ pub struct Skill {
     pub path: Option<String>,
     /// Inline SKILL.md body authored in the app.
     pub content: Option<String>,
+    /// Set for a skill installed from skills.sh. Excludes `path` and `content`.
+    pub registry: Option<RegistryRef>,
+    /// The installed copy of a skills.sh skill. Not sent to the UI.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub files: Vec<SkillFile>,
     pub enabled: bool,
     pub created_at: String,
+}
+
+/// Where an installed skill came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RegistryRef {
+    /// GitHub `owner/repository`.
+    pub source: String,
+    pub slug: String,
+    /// Digest of the installed files.
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillFile {
+    /// Relative to the skill folder.
+    pub path: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

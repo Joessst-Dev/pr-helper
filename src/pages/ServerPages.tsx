@@ -1,14 +1,16 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, Plus, Trash2 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../lib/api";
 import type { ProviderKind } from "../lib/bindings/ProviderKind";
+import type { RegistryRef } from "../lib/bindings/RegistryRef";
 import type { Server } from "../lib/bindings/Server";
 import type { SettingsOverrides } from "../lib/bindings/SettingsOverrides";
 import type { Skill } from "../lib/bindings/Skill";
 import { EMPTY_OVERRIDES } from "../lib/settings";
+import { RegistrySearch, RegistryUpdate } from "../components/RegistrySkills";
 import { SettingsForm } from "../components/SettingsForm";
 import { useTicketSources } from "../components/TicketSources";
 import { Badge, Button, Card, ErrorBanner, Field, Input, PageHeader, Segmented, Select, Spinner, TextArea } from "../components/ui";
@@ -319,14 +321,29 @@ function RepoOverrides({ serverId }: { serverId: string }) {
   );
 }
 
+interface SkillDraft {
+  id: string | null;
+  repo: string;
+  name: string;
+  description: string;
+  path: string;
+  content: string;
+  enabled: boolean;
+  /** Set when editing a skills.sh skill: only its details can change. */
+  registry: RegistryRef | null;
+  /** The new skill comes from a skills.sh search. */
+  searching: boolean;
+}
+
 const SKILL_TEMPLATE = `When reviewing, check that:
 -
 `;
 
-function SkillsEditor({ serverId }: { serverId: string }) {
+export function SkillsEditor({ serverId }: { serverId: string }) {
   const qc = useQueryClient();
   const skills = useQuery({ queryKey: ["skills", serverId], queryFn: () => api.listSkills(serverId) });
-  const [draft, setDraft] = useState<{ id: string | null; repo: string; name: string; description: string; path: string; content: string; enabled: boolean } | null>(null);
+  const [draft, setDraft] = useState<SkillDraft | null>(null);
+  const [updating, setUpdating] = useState<string | null>(null);
 
   const save = useMutation({
     mutationFn: () =>
@@ -336,7 +353,7 @@ function SkillsEditor({ serverId }: { serverId: string }) {
         name: draft!.name,
         description: draft!.description,
         path: draft!.path.trim() || null,
-        content: draft!.path.trim() ? null : draft!.content,
+        content: draft!.path.trim() || draft!.registry ? null : draft!.content,
         enabled: draft!.enabled,
       }),
     onSuccess: () => {
@@ -355,7 +372,7 @@ function SkillsEditor({ serverId }: { serverId: string }) {
     const dir = await openDialog({ directory: true, title: "Choose a folder containing SKILL.md" });
     if (typeof dir === "string" && draft) {
       const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? "";
-      setDraft({ ...draft, path: dir, name: draft.name || name });
+      setDraft({ ...draft, path: dir, name: draft.name || name, searching: false });
     }
   };
 
@@ -367,7 +384,17 @@ function SkillsEditor({ serverId }: { serverId: string }) {
       </p>
       <Button
         onClick={() =>
-          setDraft({ id: null, repo: "", name: "", description: "", path: "", content: SKILL_TEMPLATE, enabled: true })
+          setDraft({
+            id: null,
+            repo: "",
+            name: "",
+            description: "",
+            path: "",
+            content: SKILL_TEMPLATE,
+            enabled: true,
+            registry: null,
+            searching: false,
+          })
         }
       >
         <Plus className="size-3.5" /> Add skill
@@ -375,58 +402,70 @@ function SkillsEditor({ serverId }: { serverId: string }) {
 
       {change.error && <ErrorBanner error={errorMessage(change.error)} />}
       {skills.data?.map((s) => (
-        <Card key={s.id} className="flex items-center gap-3 px-4 py-2.5">
-          <input
-            type="checkbox"
-            aria-label={`Enable ${s.name}`}
-            className="accent-[var(--accent)]"
-            checked={s.enabled}
-            onChange={() => toggle(s)}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="font-medium">{s.name}</span>
-              <Badge tone={s.repo ? "info" : "neutral"}>{s.repo ?? "all repositories"}</Badge>
-              <Badge>{s.path ? "folder" : "inline"}</Badge>
+        <Fragment key={s.id}>
+          <Card className="flex items-center gap-3 px-4 py-2.5">
+            <input
+              type="checkbox"
+              aria-label={`Enable ${s.name}`}
+              className="accent-[var(--accent)]"
+              checked={s.enabled}
+              onChange={() => toggle(s)}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="font-medium">{s.name}</span>
+                <Badge tone={s.repo ? "info" : "neutral"}>{s.repo ?? "all repositories"}</Badge>
+                <Badge title={s.registry?.source}>{s.registry ? "skills.sh" : s.path ? "folder" : "inline"}</Badge>
+              </div>
+              <div className="truncate text-xs text-muted">{s.path ?? s.description}</div>
             </div>
-            <div className="truncate text-xs text-muted">{s.path ?? s.description}</div>
-          </div>
-          <Button
-            size="sm"
-            onClick={() =>
-              setDraft({
-                id: s.id,
-                repo: s.repo ?? "",
-                name: s.name,
-                description: s.description,
-                path: s.path ?? "",
-                content: s.content ?? "",
-                enabled: s.enabled,
-              })
-            }
-          >
-            Edit
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label={`Delete skill ${s.name}`}
-            title="Delete skill"
-            onClick={() => {
-              if (confirm(`Delete the skill ${s.name}?`)) change.mutate(() => api.deleteSkill(s.id));
-            }}
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </Card>
+            {s.registry && (
+              <Button size="sm" onClick={() => setUpdating(s.id)}>
+                Check for update
+              </Button>
+            )}
+            <Button
+              size="sm"
+              onClick={() =>
+                setDraft({
+                  id: s.id,
+                  repo: s.repo ?? "",
+                  name: s.name,
+                  description: s.description,
+                  path: s.path ?? "",
+                  content: s.content ?? "",
+                  enabled: s.enabled,
+                  registry: s.registry,
+                  searching: false,
+                })
+              }
+            >
+              Edit
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Delete skill ${s.name}`}
+              title="Delete skill"
+              onClick={() => {
+                if (confirm(`Delete the skill ${s.name}?`)) change.mutate(() => api.deleteSkill(s.id));
+              }}
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          </Card>
+          {updating === s.id && <RegistryUpdate skill={s} onClose={() => setUpdating(null)} />}
+        </Fragment>
       ))}
 
       {draft && (
         <Card className="space-y-3 p-5">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Name">
-              <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-            </Field>
+            {!draft.searching && (
+              <Field label="Name">
+                <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+              </Field>
+            )}
             <Field label="Repository" hint="Empty = all repositories on this server">
               <Input
                 placeholder="owner/repository"
@@ -435,19 +474,33 @@ function SkillsEditor({ serverId }: { serverId: string }) {
               />
             </Field>
           </div>
-          <Field label="When to use" hint="Tells the reviewer when this skill is relevant.">
-            <Input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
-          </Field>
-          <Field label="Source">
-            <Select
-              value={draft.path ? "folder" : "inline"}
-              onChange={(e) => (e.target.value === "folder" ? pickFolder() : setDraft({ ...draft, path: "" }))}
-            >
-              <option value="inline">Write it here</option>
-              <option value="folder">Use a skill folder (SKILL.md)</option>
-            </Select>
-          </Field>
-          {draft.path ? (
+          {!draft.searching && (
+            <Field label="When to use" hint="Tells the reviewer when this skill is relevant.">
+              <Input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            </Field>
+          )}
+          {draft.registry ? (
+            <p className="text-xs text-muted">
+              Installed from skills.sh: <code>{`${draft.registry.source}/${draft.registry.slug}`}</code>
+            </p>
+          ) : (
+            <Field label="Source">
+              <Select
+                value={draft.searching ? "registry" : draft.path ? "folder" : "inline"}
+                onChange={(e) => {
+                  if (e.target.value === "folder") pickFolder();
+                  else setDraft({ ...draft, path: "", searching: e.target.value === "registry" });
+                }}
+              >
+                <option value="inline">Write it here</option>
+                <option value="folder">Use a skill folder (SKILL.md)</option>
+                {!draft.id && <option value="registry">Search skills.sh</option>}
+              </Select>
+            </Field>
+          )}
+          {draft.searching ? (
+            <RegistrySearch serverId={serverId} repo={draft.repo.trim() || null} onInstalled={() => setDraft(null)} />
+          ) : draft.registry ? null : draft.path ? (
             <div className="flex items-center gap-2">
               <code className="flex-1 truncate rounded bg-bg px-2 py-1.5 text-xs">{draft.path}</code>
               <Button size="sm" onClick={pickFolder}>
@@ -466,9 +519,11 @@ function SkillsEditor({ serverId }: { serverId: string }) {
           )}
           {save.error && <ErrorBanner error={errorMessage(save.error)} />}
           <div className="flex gap-2">
-            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate()}>
-              Save skill
-            </Button>
+            {!draft.searching && (
+              <Button variant="primary" busy={save.isPending} onClick={() => save.mutate()}>
+                Save skill
+              </Button>
+            )}
             <Button variant="ghost" onClick={() => setDraft(null)}>
               Cancel
             </Button>

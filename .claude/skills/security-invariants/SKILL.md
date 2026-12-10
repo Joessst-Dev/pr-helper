@@ -29,7 +29,8 @@ The worktree contains PR author-controlled files. `RunRequest::args()` in `revie
 
 - `--setting-sources user`. Without it, a PR's `.claude/settings.json` hooks execute on the user's machine. This was verified experimentally.
 - `--strict-mcp-config`, so the PR can't add MCP servers.
-- `--tools Read Grep Glob Skill` (and the same `--allowed-tools`). There is no Bash, no Edit/Write and no web access. The reviewer gets the diff, commits and description as files in a context dir passed via `--add-dir` instead of running git.
+- `--tools Read Grep Glob Skill`, with `--allowed-tools Skill` only. An allow rule for `Read`, `Grep` or `Glob` lets the reviewer read any file on the machine (verified); without one the CLI permits the working directory and the `--add-dir` directories (context and plugin dir), with symlinks resolved. `real_claude_reviewer_reads_only_its_own_folders` checks this. The user's own allow rules and `additionalDirectories` still apply, because of `--setting-sources user`. There is no Bash, no Edit/Write and no web access. The reviewer gets the diff, commits and description as files in a context dir passed via `--add-dir` instead of running git.
+- `--settings '{"disableSkillShellExecution":true}'`. A skill's inline `` !`cmd` `` becomes a placeholder. Without Bash the CLI (2.1.341) refuses those commands anyway, but then the whole skill fails to load.
 - The prompt via stdin, and `env_remove("CLAUDECODE")`.
 
 `args_lock_down_the_session` and the e2e test `full_review_and_post_flow` assert these flags. Extend them if you add flags. Never add `--dangerously-skip-permissions` or Bash.
@@ -42,4 +43,11 @@ The worktree contains PR author-controlled files. `RunRequest::args()` in `revie
 - The MCP fetcher (`ToolPolicy::TicketFetcher`) must keep `--tools ""`, `--permission-mode dontAsk` and an `--allowed-tools` list of validated `mcp__<server>__<tool>` names (no wildcards). It runs in an empty dir and never sees PR content. The user's other MCP servers are loaded and visible to it, and `dontAsk` is what denies them. `fetcher_args_allow_only_the_named_mcp_tools` and `fetch_runs_a_locked_down_session` assert this.
 - The reviewer never gets MCP or network access for tickets.
 
+## Skills
+
 Custom skills are copied into a per-review plugin dir (`review/skills.rs`). Symlinks inside skill folders are skipped on purpose.
+
+Skills installed from skills.sh (`skill_registry/`) are untrusted third-party input:
+- Frontmatter `hooks` run commands even under the reviewer flags. `write_installed` writes its own frontmatter with only `name` and `description`. `real_claude_installed_skills_cannot_run_commands` checks this against the real CLI.
+- `snapshot.rs` rejects paths that leave the skill folder and hidden Unicode, and drops dot entries and any second `skill.md` (macOS would overwrite the real one). Keep `is_safe_path` on the write path too.
+- The user previews every file before install and update, and the digest makes sure that version is stored. Never update a skill automatically.

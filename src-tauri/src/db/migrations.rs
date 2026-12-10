@@ -134,6 +134,10 @@ CREATE TABLE review_files (
     r"
 ALTER TABLE findings ADD COLUMN source TEXT NOT NULL DEFAULT 'reviewer';
 ",
+    r"
+ALTER TABLE skills ADD COLUMN registry TEXT;
+ALTER TABLE skills ADD COLUMN registry_files TEXT;
+",
 ];
 
 /// Applies the migrations the database has not seen yet, each in its own transaction.

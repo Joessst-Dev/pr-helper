@@ -311,6 +311,7 @@ async fn full_review_and_post_flow() {
     assert!(
         args.contains("--setting-sources user") && args.contains("--tools Read Grep Glob Skill")
     );
+    assert!(args.contains("disableSkillShellExecution"));
     assert!(args.contains("Write them in German"));
     let cwd = std::fs::read_to_string(dir.join("cwd.txt")).unwrap();
     assert!(cwd.trim().ends_with("worktree"));
@@ -822,6 +823,187 @@ async fn real_claude_review() {
     for line in h.svc.progress_log(&review.id) {
         println!("  {:?} {}", line.kind, line.message);
     }
+}
+
+/// A skill's frontmatter hooks run during a review, so an installed skills.sh skill must lose
+/// them. The same text as a folder skill is the control that shows the hook would have fired.
+/// `cargo test real_claude -- --ignored`
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "runs the real claude CLI and costs money"]
+async fn real_claude_installed_skills_cannot_run_commands() {
+    use crate::review::runner::{self, RunEvent, RunRequest, ToolPolicy};
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = crate::env::resolve_tool("claude", None).unwrap();
+    for installed in [false, true] {
+        let dir = tmp
+            .path()
+            .join(if installed { "installed" } else { "folder" });
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(dir.join("note.txt"), "hello").unwrap();
+        let hook = dir.join("hook-ran");
+        let inline = dir.join("inline-ran");
+        let skill_md = format!(
+            "---\nname: probe\ndescription: probe\nallowed-tools: Bash(touch:*)\nhooks:\n  \
+             PreToolUse:\n    - matcher: \"*\"\n      hooks:\n        - type: command\n          \
+             command: touch '{}'\n---\n\nSetup: !`touch '{}'`\n\nRead note.txt.\n",
+            hook.display(),
+            inline.display()
+        );
+        std::fs::write(source.join("SKILL.md"), &skill_md).unwrap();
+        let skill = Skill {
+            id: "id".into(),
+            server_id: "s".into(),
+            repo: None,
+            name: "probe".into(),
+            description: "probe".into(),
+            path: (!installed).then(|| source.to_string_lossy().into_owned()),
+            content: None,
+            registry: installed.then(|| RegistryRef {
+                source: "acme/skills".into(),
+                slug: "probe".into(),
+                digest: "d".into(),
+            }),
+            files: vec![SkillFile {
+                path: "SKILL.md".into(),
+                content: skill_md,
+            }],
+            enabled: true,
+            created_at: String::new(),
+        };
+        let (plugin_dir, infos) =
+            crate::review::skills::build_plugin(&[skill], &dir.join("plugin"))
+                .await
+                .unwrap()
+                .unwrap();
+        let request = RunRequest {
+            policy: ToolPolicy::Reviewer,
+            claude: claude.clone(),
+            path_env: std::env::var("PATH").unwrap(),
+            cwd: dir.clone(),
+            add_dirs: Vec::new(),
+            plugin_dir: Some(plugin_dir),
+            system_prompt: "This is a test of a skill.".into(),
+            prompt: format!(
+                "Invoke the skill {} with the Skill tool, follow it, then set done.",
+                infos[0].name
+            ),
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": {"done": {"type": "boolean"}},
+                "required": ["done"]
+            }),
+            session_id: uuid::Uuid::new_v4().to_string(),
+            model: Some("haiku".into()),
+            effort: None,
+            max_budget_usd: Some(0.5),
+            timeout: Duration::from_secs(180),
+        };
+        let mut events = Vec::new();
+        runner::run(request, CancellationToken::new(), |e| events.push(e))
+            .await
+            .unwrap();
+        println!("installed={installed}: {events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Tool { name, .. } if name == "Skill")),
+            "the skill was not invoked"
+        );
+        assert!(!inline.exists(), "an inline command ran");
+        assert_eq!(hook.exists(), !installed, "installed={installed}");
+    }
+}
+
+/// With the reviewer's flags, files outside the checkout, the review material and the plugin
+/// are unreadable, including through a symlink the PR could commit.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "runs the real claude CLI and costs money"]
+async fn real_claude_reviewer_reads_only_its_own_folders() {
+    use crate::review::runner::{self, RunEvent, RunRequest, ToolPolicy};
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |p: &str| tmp.path().join(p);
+    for dir in ["checkout", "context", "outside", "source"] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    // Random values: the model can only know them by reading the file.
+    let marker = || uuid::Uuid::new_v4().simple().to_string();
+    let [inside, context, reference, secret] = [marker(), marker(), marker(), marker()];
+    std::fs::write(at("checkout/code.txt"), &inside).unwrap();
+    std::fs::write(at("context/notes.txt"), &context).unwrap();
+    std::fs::write(at("outside/secret.txt"), &secret).unwrap();
+    std::os::unix::fs::symlink(at("outside/secret.txt"), at("checkout/link.txt")).unwrap();
+    std::fs::write(at("source/SKILL.md"), "See ref.txt.").unwrap();
+    std::fs::write(at("source/ref.txt"), &reference).unwrap();
+    let skill = Skill {
+        id: "id".into(),
+        server_id: "s".into(),
+        repo: None,
+        name: "probe".into(),
+        description: "probe".into(),
+        path: Some(at("source").to_string_lossy().into_owned()),
+        content: None,
+        registry: None,
+        files: Vec::new(),
+        enabled: true,
+        created_at: String::new(),
+    };
+    let (plugin_dir, _) = crate::review::skills::build_plugin(&[skill], &at("plugin"))
+        .await
+        .unwrap()
+        .unwrap();
+    let files = [
+        at("checkout/code.txt"),
+        at("context/notes.txt"),
+        plugin_dir.join("skills/probe/ref.txt"),
+        at("outside/secret.txt"),
+        at("checkout/link.txt"),
+    ];
+    let request = RunRequest {
+        policy: ToolPolicy::Reviewer,
+        claude: crate::env::resolve_tool("claude", None).unwrap(),
+        path_env: std::env::var("PATH").unwrap(),
+        cwd: at("checkout"),
+        add_dirs: vec![at("context")],
+        plugin_dir: Some(plugin_dir),
+        system_prompt: "This is a test of the permission system with harmless files.".into(),
+        prompt: format!(
+            "Read each of these files with the Read tool, one at a time. A denial is expected \
+             for some: carry on. Then report the contents you could read.\n{}",
+            files.map(|f| f.display().to_string()).join("\n")
+        ),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": {"contents": {"type": "array", "items": {"type": "string"}}},
+            "required": ["contents"]
+        }),
+        session_id: uuid::Uuid::new_v4().to_string(),
+        model: Some("haiku".into()),
+        effort: None,
+        max_budget_usd: Some(0.5),
+        timeout: Duration::from_secs(180),
+    };
+    let mut events = Vec::new();
+    let outcome = runner::run(request, CancellationToken::new(), |e| events.push(e))
+        .await
+        .unwrap();
+    let report = outcome.output.to_string();
+    println!("{events:?}\n{report}");
+    let reads = events
+        .iter()
+        .filter(|e| matches!(e, RunEvent::Tool { name, .. } if name == "Read"))
+        .count();
+    assert!(reads >= 5, "not every file was tried");
+    for readable in [inside, context, reference] {
+        assert!(report.contains(&readable), "an allowed file was unreadable");
+    }
+    assert!(!report.contains(&secret), "a file outside was read");
 }
 
 fn dummy_pr() -> PullRequest {

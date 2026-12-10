@@ -5,7 +5,7 @@ A macOS menu bar app that reviews pull requests on GitHub, GitHub Enterprise, Gi
 ## Features
 
 - **One inbox for every server.** Connect several servers and see every open PR/MR your account can see, filtered by review requested, involved, authored or all.
-- **Local, locked-down reviews.** The PR is checked out locally, and Claude reviews it with only Read, Grep, Glob and Skill. It has no shell, no write access, and ignores the PR's own Claude settings and MCP servers.
+- **Local, locked-down reviews.** The PR is checked out locally, and Claude reviews it with only Read, Grep, Glob and Skill. It has no shell, no write access, reads only the checkout, the review material and your review skills, and ignores the PR's own Claude settings and MCP servers.
 - **Findings you control.**
   - Findings are sorted by severity, and each has an explanation, diff context and a proposed comment you can edit.
   - You choose which comments to post, then Comment, Request changes or Approve.
@@ -18,7 +18,7 @@ A macOS menu bar app that reviews pull requests on GitHub, GitHub Enterprise, Gi
   - Nits can be skipped.
   - An approve verdict with a medium-or-higher finding is downgraded.
 - **Settings per server and per repository**, overriding the global defaults: comment language, skip nits, auto re-review on new commits, auto-approve on an approve verdict, model, effort, budget, and ticket source.
-- **Custom review skills.** Point at a folder with a `SKILL.md`, or write one in the app.
+- **Custom review skills.** Point at a folder with a `SKILL.md`, write one in the app, or search [skills.sh](https://skills.sh) and install one after reading it. Installed skills are fixed copies that only change when you accept an update.
 - **Watching.** Reviewed PRs are polled for new commits. You get a notification, and optionally an incremental re-review. Auto-approval is skipped when the PR text tries to steer the reviewer.
 
 ## How it works
