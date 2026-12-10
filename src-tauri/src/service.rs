@@ -704,7 +704,6 @@ impl Service {
 
 #[cfg(test)]
 pub mod testing {
-    use super::SkillChatFetching;
     use super::*;
 
     #[derive(Default)]

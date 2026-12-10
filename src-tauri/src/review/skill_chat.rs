@@ -82,6 +82,8 @@ pub struct SkillChatInput {
     pub messages: Vec<SkillChatMessage>,
     /// The commit an earlier turn read, to stay on it.
     pub base_sha: Option<String>,
+    /// The repository path that commit was read under, as the forge spells it.
+    pub base_repo: Option<String>,
     pub notes: String,
 }
 
@@ -108,15 +110,24 @@ pub struct SkillChatReply {
     pub notes: String,
     /// The commit of the default branch the model could read.
     pub commit: Option<String>,
+    /// The forge's spelling of the repository, to send back with `commit`.
+    pub repo_path: Option<String>,
     /// Why the repository could not be read, when the skill has one.
     pub code_error: Option<String>,
     pub cost_usd: Option<f64>,
 }
 
+/// What a turn could read.
+struct Source {
+    /// The forge's spelling of the repository.
+    repo: String,
+    sha: String,
+}
+
 struct Checkout {
     bare_repo: PathBuf,
     path: PathBuf,
-    sha: String,
+    source: Source,
 }
 
 fn truncated(text: &str, max_chars: usize) -> String {
@@ -172,6 +183,9 @@ fn validate(input: &SkillChatInput) -> AppResult<()> {
     if input.base_sha.as_deref().is_some_and(|s| !hex(s)) {
         return Err(AppError::invalid("invalid commit id"));
     }
+    if input.base_repo.as_deref().is_some_and(|r| !is_repo_path(r)) {
+        return Err(AppError::invalid("invalid repository path"));
+    }
     Ok(())
 }
 
@@ -224,6 +238,50 @@ async fn fetch_default_branch(
     }
 }
 
+/// The clone and commit an earlier turn read, if they are still there. Using them needs
+/// nothing from the forge, so a rate limit or a flaky network doesn't cost the code.
+async fn earlier_source(svc: &Service, input: &SkillChatInput) -> Option<(PathBuf, Source)> {
+    let (repo, sha) = (input.base_repo.as_ref()?, input.base_sha.as_ref()?);
+    let bare_repo = svc.cache.bare_path(&input.server_id, repo);
+    if !svc.cache.has_commit(&bare_repo, sha).await {
+        return None;
+    }
+    let source = Source {
+        repo: repo.clone(),
+        sha: sha.clone(),
+    };
+    Some((bare_repo, source))
+}
+
+async fn latest_source(
+    svc: &Service,
+    server_id: &str,
+    repo: &str,
+    cancel: &CancellationToken,
+    on_fetch: &(dyn Fn(bool) + Send + Sync),
+) -> AppResult<(PathBuf, Source)> {
+    let (server, provider) = svc.provider_for(server_id)?;
+    // The forge's spelling, so a differently typed name shares the clone that reviews use.
+    let found = tokio::select! {
+        r = provider.find_repo(repo) => r?,
+        () = cancel.cancelled() => return Err(AppError::Cancelled),
+    };
+    let repo = found.path.clone();
+    on_fetch(true);
+    let fetched = fetch_default_branch(
+        svc.cache.clone(),
+        server.id,
+        found,
+        provider.git_auth_header(),
+        FETCH_TIMEOUT,
+        cancel,
+    )
+    .await;
+    on_fetch(false);
+    let (bare_repo, sha) = fetched?;
+    Ok((bare_repo, Source { repo, sha }))
+}
+
 async fn check_out(
     svc: &Service,
     input: &SkillChatInput,
@@ -232,35 +290,17 @@ async fn check_out(
     cancel: &CancellationToken,
     on_fetch: &(dyn Fn(bool) + Send + Sync),
 ) -> AppResult<Checkout> {
-    let (server, provider) = svc.provider_for(&input.server_id)?;
-    // The forge's spelling, so a differently typed name shares the clone that reviews use.
-    let found = tokio::select! {
-        r = provider.find_repo(repo) => r?,
-        () = cancel.cancelled() => return Err(AppError::Cancelled),
+    let (bare_repo, source) = match earlier_source(svc, input).await {
+        Some(earlier) => earlier,
+        None => latest_source(svc, &input.server_id, repo, cancel, on_fetch).await?,
     };
-    let bare_repo = svc.cache.bare_path(&server.id, &found.path);
-    let (bare_repo, sha) = match &input.base_sha {
-        Some(sha) if svc.cache.has_commit(&bare_repo, sha).await => (bare_repo, sha.clone()),
-        _ => {
-            on_fetch(true);
-            let fetched = fetch_default_branch(
-                svc.cache.clone(),
-                server.id,
-                found,
-                provider.git_auth_header(),
-                FETCH_TIMEOUT,
-                cancel,
-            )
-            .await;
-            on_fetch(false);
-            fetched?
-        }
-    };
-    svc.cache.add_worktree(&bare_repo, &dest, &sha).await?;
+    svc.cache
+        .add_worktree(&bare_repo, &dest, &source.sha)
+        .await?;
     Ok(Checkout {
         bare_repo,
         path: dest,
-        sha,
+        source,
     })
 }
 
@@ -361,7 +401,7 @@ fn checked_proposal(
 fn reply_from(
     raw: RawSkillChat,
     input: &SkillChatInput,
-    commit: Option<String>,
+    source: Option<Source>,
     code_error: Option<String>,
     cost_usd: Option<f64>,
 ) -> SkillChatReply {
@@ -376,15 +416,18 @@ fn reply_from(
     // A turn without code, or one that checked nothing new, keeps the earlier notes.
     let notes = match raw.notes.trim() {
         "" => input.notes.as_str(),
-        new if commit.is_some() => new,
+        new if source.is_some() => new,
         _ => input.notes.as_str(),
     };
+    let notes = truncated(notes, MAX_NOTES_CHARS);
+    let (repo_path, commit) = source.map(|s| (s.repo, s.sha)).unzip();
     SkillChatReply {
         reply: truncated(raw.reply.trim(), MAX_MESSAGE_CHARS),
         proposal,
         proposal_error,
-        notes: truncated(notes, MAX_NOTES_CHARS),
+        notes,
         commit,
+        repo_path,
         code_error,
         cost_usd,
     }
@@ -469,7 +512,7 @@ async fn run_turn(
     Ok(reply_from(
         raw,
         input,
-        checkout.map(|c| c.sha),
+        checkout.map(|c| c.source),
         code_error,
         cost_usd,
     ))
@@ -517,6 +560,7 @@ mod tests {
             pending: None,
             messages: vec![message(SkillChatRole::User, "Make it stricter")],
             base_sha: None,
+            base_repo: None,
             notes: String::new(),
         }
     }
@@ -532,7 +576,7 @@ mod tests {
     #[test]
     fn rejects_bad_input() {
         assert!(validate(&input()).is_ok());
-        let bad: [fn(&mut SkillChatInput); 8] = [
+        let bad: [fn(&mut SkillChatInput); 9] = [
             |i| i.messages.clear(),
             |i| i.messages[0].role = SkillChatRole::Assistant,
             |i| i.messages[0].text = "  ".into(),
@@ -541,6 +585,7 @@ mod tests {
             |i| i.repo = Some("acme/..".into()),
             |i| i.repo = Some("app".into()),
             |i| i.base_sha = Some("HEAD".into()),
+            |i| i.base_repo = Some("../app".into()),
         ];
         for (n, edit) in bad.iter().enumerate() {
             let mut i = input();
@@ -634,8 +679,16 @@ mod tests {
             (r.reply.as_str(), r.notes.as_str()),
             ("ok", "errors live in error.rs")
         );
-        let r = reply_from(raw, &i, Some("abc".into()), None, None);
+        let source = Source {
+            repo: "acme/app".into(),
+            sha: "abc".into(),
+        };
+        let r = reply_from(raw, &i, Some(source), None, None);
         assert_eq!(r.notes, "invented");
+        assert_eq!(
+            (r.repo_path.as_deref(), r.commit.as_deref()),
+            (Some("acme/app"), Some("abc"))
+        );
     }
 
     #[tokio::test]

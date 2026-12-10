@@ -26,6 +26,8 @@ use crate::settings::{AppConfig, SettingsOverrides};
 struct Recorded {
     submissions: Vec<ReviewSubmission>,
     approvals: Vec<String>,
+    /// Makes repository lookups fail, like a rate limit would.
+    lookups_fail: bool,
 }
 
 struct FakeProvider {
@@ -74,6 +76,9 @@ impl GitProvider for FakeProvider {
         Ok(PrComments::default())
     }
     async fn find_repo(&self, _repo: &str) -> AppResult<RepoLocation> {
+        if self.recorded.lock().unwrap().lookups_fail {
+            return Err(AppError::invalid("rate limited"));
+        }
         Ok(RepoLocation {
             path: self.pr.repo.clone(),
             clone_url: self
@@ -800,6 +805,7 @@ fn skill_chat_input(h: &Harness, repo: Option<&str>) -> SkillChatInput {
             text: "Rules for unsafe calls".into(),
         }],
         base_sha: None,
+        base_repo: None,
         notes: String::new(),
     }
 }
@@ -852,16 +858,21 @@ async fn skill_chat_reads_the_default_branch() {
     // Nothing is saved by a chat.
     assert!(h.svc.db.list_skills(&h.pr.server_id).unwrap().is_empty());
 
-    // The next turn stays on the commit without fetching again.
+    // The next turn stays on the commit, with neither the forge nor a fetch.
     std::fs::rename(&origin, dir.join("gone")).unwrap();
+    h.recorded.lock().unwrap().lookups_fail = true;
+    assert_eq!(reply.repo_path.as_deref(), Some("acme/app"));
     input.base_sha = reply.commit;
+    input.base_repo = reply.repo_path;
     let again = h.svc.skill_chat_turn(&input, "chat-2").await.unwrap();
     assert_eq!(again.commit.as_deref(), Some(head.as_str()));
     assert_eq!(again.code_error, None);
     assert_eq!(fetches(), first, "no second fetch");
 
     // A repository that can't be fetched still gets an answer, and says why it has no code.
+    h.recorded.lock().unwrap().lookups_fail = false;
     input.base_sha = None;
+    input.base_repo = None;
     let offline = h.svc.skill_chat_turn(&input, "chat-3").await.unwrap();
     assert_eq!(offline.commit, None);
     assert!(offline.code_error.is_some());

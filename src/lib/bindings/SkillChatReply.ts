@@ -15,6 +15,10 @@ notes: string,
  */
 commit: string | null, 
 /**
+ * The forge's spelling of the repository, to send back with `commit`.
+ */
+repoPath: string | null, 
+/**
  * Why the repository could not be read, when the skill has one.
  */
 codeError: string | null, costUsd: number | null, };

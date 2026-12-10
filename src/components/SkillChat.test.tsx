@@ -35,6 +35,7 @@ const reply = (over: Partial<SkillChatReply> = {}): SkillChatReply => ({
   proposalError: null,
   notes: "errors live in src/error.rs",
   commit: COMMIT,
+  repoPath: "Team/App",
   codeError: null,
   costUsd: 0.02,
   ...over,
@@ -121,6 +122,7 @@ describe("writing a skill with AI", () => {
       content: `${saved.content}Mine too.`,
       pending: { content: "Never unwrap.", description: "When errors are handled" },
       baseSha: COMMIT,
+      baseRepo: "Team/App",
       notes: "errors live in src/error.rs",
     });
     expect(input.messages.map((m: { role: string }) => m.role)).toEqual(["user", "assistant", "user"]);
@@ -128,7 +130,7 @@ describe("writing a skill with AI", () => {
     // Another repository knows nothing about this one.
     await user.type(screen.getByLabelText(/^Repository/), "2");
     await say(user, "Again");
-    expect(api.skillChatTurn.mock.calls[2][0]).toMatchObject({ repo: "team/app2", baseSha: null, notes: "" });
+    expect(api.skillChatTurn.mock.calls[2][0]).toMatchObject({ repo: "team/app2", baseSha: null, baseRepo: null, notes: "" });
   });
 
   it("stops a running turn and ignores its late answer", async () => {
@@ -166,6 +168,7 @@ describe("writing a skill with AI", () => {
     api.skillChatTurn.mockResolvedValue(
       reply({
         commit: null,
+        repoPath: null,
         codeError: "git fetch failed",
         proposal: null,
         proposalError: "The proposal contained hidden characters and was dropped.",

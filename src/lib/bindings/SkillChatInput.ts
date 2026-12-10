@@ -18,4 +18,8 @@ messages: Array<SkillChatMessage>,
 /**
  * The commit an earlier turn read, to stay on it.
  */
-baseSha: string | null, notes: string, };
+baseSha: string | null, 
+/**
+ * The repository path that commit was read under, as the forge spells it.
+ */
+baseRepo: string | null, notes: string, };

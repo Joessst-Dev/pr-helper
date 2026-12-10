@@ -21,7 +21,15 @@ type Pending = {
 };
 
 /** What earlier turns learned about a repository; useless for any other one. */
-type Grounding = { repo: string | null; commit: string | null; notes: string; codeError: string | null };
+type Grounding = {
+  /** As typed in the editor. */
+  repo: string | null;
+  /** As the forge spells it; goes back with `commit`. */
+  repoPath: string | null;
+  commit: string | null;
+  notes: string;
+  codeError: string | null;
+};
 
 type Chat = {
   messages: SkillChatMessage[];
@@ -36,7 +44,7 @@ type Chat = {
 const NEW_CHAT: Chat = {
   messages: [],
   pending: null,
-  grounding: { repo: null, commit: null, notes: "", codeError: null },
+  grounding: { repo: null, repoPath: null, commit: null, notes: "", codeError: null },
   busy: false,
   error: null,
   proposalError: null,
@@ -91,6 +99,7 @@ function useSkillChat(serverId: string) {
           pending: pending ? { description: pending.description, content: pending.content } : null,
           messages,
           baseSha: known?.commit ?? null,
+          baseRepo: known?.repoPath ?? null,
           notes: known?.notes ?? "",
         },
         turn.id,
@@ -102,7 +111,13 @@ function useSkillChat(serverId: string) {
         messages: [...messages, { role: "assistant", text: answer }],
         // A question keeps the earlier proposal on the table.
         pending: reply.proposal ? { proposal: reply.proposal, asked: draft } : c.pending,
-        grounding: { repo, commit: reply.commit, notes: reply.notes, codeError: reply.codeError },
+        grounding: {
+          repo,
+          repoPath: reply.repoPath,
+          commit: reply.commit,
+          notes: reply.notes,
+          codeError: reply.codeError,
+        },
         busy: false,
         error: null,
         proposalError: reply.proposalError,
