@@ -13,6 +13,9 @@ import { Badge, Button, ErrorBanner } from "./ui";
 
 type Props = { serverId: string; projectId: string; number: number };
 
+/** The cached check. Resolved threads leave `verdicts`; `resolved` counts them, so reopening the page still says so. */
+type Cached = Check & { resolved?: number };
+
 const ASSESSMENT: Record<ThreadAssessment, { label: string; tone: "ok" | "warn" | "neutral" }> = {
   fixed: { label: "Fixed", tone: "ok" },
   settled: { label: "Settled", tone: "ok" },
@@ -41,7 +44,7 @@ export function ThreadCheck(props: Props) {
   const key = checkKey(props);
   const runKey = key.join("\u0000");
   const comments = usePrComments(props);
-  const check = useQuery({
+  const check = useQuery<Cached>({
     queryKey: key,
     // No abort signal: a check is paid for, so it finishes when the page is left and the
     // result is there on return. Only the Cancel button stops it.
@@ -90,7 +93,15 @@ export function ThreadCheck(props: Props) {
     onSuccess: (out) => {
       setResults(Object.fromEntries(out.map((r) => [r.threadId, r])));
       const done = new Set(out.filter((r) => r.status === "resolved").map((r) => r.threadId));
-      qc.setQueryData<Check>(key, (old) => old && { ...old, verdicts: old.verdicts.filter((v) => !done.has(v.thread.id)) });
+      qc.setQueryData<Cached>(
+        key,
+        (old) =>
+          old && {
+            ...old,
+            verdicts: old.verdicts.filter((v) => !done.has(v.thread.id)),
+            resolved: (old.resolved ?? 0) + old.verdicts.filter((v) => done.has(v.thread.id)).length,
+          },
+      );
       void qc.invalidateQueries({ queryKey: ["pr-comments", props.serverId, props.projectId, props.number] });
     },
   });
@@ -98,7 +109,7 @@ export function ThreadCheck(props: Props) {
   const mine = comments.data?.threads.filter((t) => t.resolved === false && t.comments[0]?.isMe).length ?? 0;
   if (!data && !check.isFetching && !check.error && mine === 0) return null;
 
-  const resolvedCount = Object.values(results).filter((r) => r.status === "resolved").length;
+  const resolvedCount = data?.resolved ?? 0;
 
   return (
     <div className="mb-4 space-y-3 rounded-lg border border-line bg-panel-2 p-3">
@@ -130,7 +141,8 @@ export function ThreadCheck(props: Props) {
           )}
           {resolvedCount > 0 && (
             <p className="text-[13px] text-ok">
-              Resolved {resolvedCount} {resolvedCount === 1 ? "thread" : "threads"}.
+              Resolved {resolvedCount} {resolvedCount === 1 ? "thread" : "threads"}
+              {data.verdicts.length === 0 && ". All checked threads are done"}.
             </p>
           )}
           {data.verdicts.map((v) => (

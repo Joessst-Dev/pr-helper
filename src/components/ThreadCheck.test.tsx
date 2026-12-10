@@ -133,6 +133,21 @@ describe("ThreadCheck", () => {
     expect(screen.getByText(/comments changed since the check/)).toBeInTheDocument();
   });
 
+  it("still says what was resolved when the page is opened again", async () => {
+    checkMyThreads.mockResolvedValue({ ...result, verdicts: [verdict(fixed)] });
+    resolveThreads.mockResolvedValue([{ threadId: "t1", status: "resolved", message: null }]);
+    const client = new QueryClient();
+    const first = renderWith(client);
+    await userEvent.click(await screen.findByRole("button", { name: /Check my open threads/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Resolve 1 thread" }));
+    await screen.findByText(/Resolved 1 thread/);
+    first.unmount();
+
+    renderWith(client);
+    expect(await screen.findByText(/Resolved 1 thread\. All checked threads are done/)).toBeInTheDocument();
+    expect(screen.queryByText(/could be checked/)).toBeNull();
+  });
+
   it("keeps the result when the page is opened again", async () => {
     checkMyThreads.mockResolvedValue(result);
     const client = new QueryClient();
