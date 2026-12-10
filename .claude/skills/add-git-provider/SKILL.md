@@ -18,6 +18,7 @@ Reference implementations: `src-tauri/src/providers/github.rs` and `gitlab.rs`. 
    - `approve`: pin it to the reviewed head SHA if the API allows, so a newer push doesn't get approved.
    - `git_auth_header`: `basic_auth_header(user, token)` with the forge's expected username.
    - `pr_fetch_ref`: the ref that holds the PR head on the base repo (forks!).
+   - `repo_clone_url`: the HTTPS clone URL of a repository by its path, taken from the API (the skill writing chat). Never build it from the configured base URL, the token is sent to it.
    - Map non-2xx responses through `check(NAME, resp)` so errors reach the UI with the provider's message.
 3. **Factory**: add the variant to `make_provider` in `providers/mod.rs`.
 4. **Posting edge case**: `review/post.rs` matches on `server.kind` when the PR head moved since the review. Decide whether inline comments can target the old commit, or must be folded.

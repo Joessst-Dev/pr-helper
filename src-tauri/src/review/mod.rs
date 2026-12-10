@@ -8,5 +8,6 @@ pub mod prompt;
 pub mod queue;
 pub mod runner;
 pub mod schema;
+pub mod skill_chat;
 pub mod skills;
 pub mod user_comment;

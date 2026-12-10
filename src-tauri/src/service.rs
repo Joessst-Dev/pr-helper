@@ -18,6 +18,7 @@ use crate::error::{AppError, AppResult};
 use crate::git::repo_cache::RepoCache;
 use crate::providers::{GitProvider, make_provider};
 use crate::review::queue::ReviewQueue;
+use crate::review::skill_chat::{self, SkillChatInput, SkillChatReply};
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::secrets::SecretStore;
 use crate::settings::{EffectiveSettings, SettingsOverrides, resolve};
@@ -111,6 +112,8 @@ pub struct Service {
     ticket_loads: CancelRegistry,
     /// Running AI checks of user comments, so the UI can cancel them.
     comment_checks: CancelRegistry,
+    /// Running turns of the skill writing chat, so the UI can cancel them.
+    skill_chats: CancelRegistry,
 }
 
 /// At most this many cancels for requests that have not started are kept.
@@ -189,6 +192,7 @@ impl Service {
             logs: Mutex::new(HashMap::new()),
             ticket_loads: CancelRegistry::default(),
             comment_checks: CancelRegistry::default(),
+            skill_chats: CancelRegistry::default(),
         }))
     }
 
@@ -599,6 +603,23 @@ impl Service {
     pub fn cancel_comment_check(&self, request_id: &str) -> AppResult<bool> {
         validate_request_id(request_id)?;
         Ok(self.comment_checks.cancel(request_id))
+    }
+
+    /// Runs one turn of the skill writing chat; `cancel_skill_chat` stops it.
+    pub async fn skill_chat_turn(
+        &self,
+        input: &SkillChatInput,
+        request_id: &str,
+    ) -> AppResult<SkillChatReply> {
+        validate_request_id(request_id)?;
+        let (cancel, _guard) = self.skill_chats.start(request_id);
+        skill_chat::turn(self, input, cancel).await
+    }
+
+    /// Returns whether a turn with this id was running.
+    pub fn cancel_skill_chat(&self, request_id: &str) -> AppResult<bool> {
+        validate_request_id(request_id)?;
+        Ok(self.skill_chats.cancel(request_id))
     }
 
     pub fn effective_settings(

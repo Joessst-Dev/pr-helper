@@ -114,7 +114,7 @@ fn is_invisible(c: char) -> bool {
 
 /// Whether the text can carry a message nobody sees: a forbidden character, stacked variation
 /// selectors, or a longer run of invisible characters than any emoji or script needs.
-fn hides_text(text: &str) -> bool {
+pub fn hides_text(text: &str) -> bool {
     let mut run = 0;
     let mut after_selector = false;
     text.trim_start_matches('\u{FEFF}').chars().any(|c| {
@@ -131,7 +131,7 @@ fn hides_text(text: &str) -> bool {
 }
 
 /// Whether to warn about single invisible characters, which can be legitimate.
-fn has_invisible(text: &str) -> bool {
+pub fn has_invisible(text: &str) -> bool {
     let mut previous = None;
     text.trim_start_matches('\u{FEFF}').chars().any(|c| {
         // Emoji and keycaps (`1`, `#`, `*`) take a presentation selector; letters don't.

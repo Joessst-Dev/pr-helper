@@ -311,7 +311,7 @@ pub async fn run(
             let Ok(r) = r else {
                 let _ = child.kill().await;
                 return Err(AppError::Reviewer(format!(
-                    "review timed out after {} minutes", req.timeout.as_secs() / 60
+                    "Claude timed out after {} minutes", req.timeout.as_secs() / 60
                 )));
             };
             r?

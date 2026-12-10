@@ -526,6 +526,16 @@ impl GitProvider for GitLab {
         Ok(pr)
     }
 
+    async fn repo_clone_url(&self, repo: &str) -> AppResult<String> {
+        let project = self
+            .get_json(&format!("/projects/{}", urlencoding::encode(repo)))
+            .await?;
+        project["http_url_to_repo"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| AppError::invalid("the project has no clone URL"))
+    }
+
     async fn post_review(&self, pr: &PullRequest, sub: &ReviewSubmission) -> AppResult<PostResult> {
         let mut result = PostResult::default();
         let mut folded_text = Vec::new();
@@ -813,6 +823,29 @@ mod tests {
         assert_eq!(
             res.posted[0].1.as_deref(),
             Some("https://gl/team/app/-/merge_requests/7#note_99")
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_for_the_clone_url_of_a_nested_project() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/group%2Fsub%2Fapp"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "http_url_to_repo": "https://gl/group/sub/app.git" })),
+            )
+            .mount(&mock)
+            .await;
+        let gl = GitLab::new(
+            &server(&mock.uri(), None),
+            "tok".into(),
+            None,
+            http_client(),
+        );
+        assert_eq!(
+            gl.repo_clone_url("group/sub/app").await.unwrap(),
+            "https://gl/group/sub/app.git"
         );
     }
 

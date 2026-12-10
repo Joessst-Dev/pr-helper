@@ -17,6 +17,7 @@ use crate::providers::PrFilter;
 use crate::review::post::{self, PostOutcome, PostRequest};
 use crate::review::postprocess::{Attribution, CommentCheck, check_comment};
 use crate::review::queue;
+use crate::review::skill_chat::{SkillChatInput, SkillChatReply};
 use crate::review::skills;
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::service::{ProgressEvent, Service, TicketLoad, TicketPlan};
@@ -347,6 +348,21 @@ pub async fn check_user_comment(
 #[tauri::command]
 pub fn cancel_comment_check(svc: Svc<'_>, request_id: String) -> AppResult<bool> {
     svc.cancel_comment_check(&request_id)
+}
+
+/// One turn of the chat that helps write a review skill. Nothing is saved.
+#[tauri::command]
+pub async fn skill_chat_turn(
+    svc: Svc<'_>,
+    input: SkillChatInput,
+    request_id: String,
+) -> AppResult<SkillChatReply> {
+    svc.skill_chat_turn(&input, &request_id).await
+}
+
+#[tauri::command]
+pub fn cancel_skill_chat(svc: Svc<'_>, request_id: String) -> AppResult<bool> {
+    svc.cancel_skill_chat(&request_id)
 }
 
 #[tauri::command]

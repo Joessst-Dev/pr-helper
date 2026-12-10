@@ -14,8 +14,8 @@ use serde_json::Value;
 use ts_rs::TS;
 
 pub use snapshot::{
-    MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, SKILL_MD, Snapshot, is_safe_path, sanitize_line,
-    split_frontmatter,
+    MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, SKILL_MD, Snapshot, has_invisible, hides_text,
+    is_safe_path, sanitize_line, split_frontmatter,
 };
 
 use crate::db::Db;

@@ -51,3 +51,5 @@ Skills installed from skills.sh (`skill_registry/`) are untrusted third-party in
 - Frontmatter `hooks` run commands even under the reviewer flags. `write_installed` writes its own frontmatter with only `name` and `description`. `real_claude_installed_skills_cannot_run_commands` checks this against the real CLI.
 - `snapshot.rs` rejects paths that leave the skill folder and hidden Unicode, and drops dot entries and any second `skill.md` (macOS would overwrite the real one). Keep `is_safe_path` on the write path too.
 - The user previews every file before install and update, and the digest makes sure that version is stored. Never update a skill automatically.
+
+The skill writing chat (`review/skill_chat.rs`) is a reviewer run (same flags, no `--add-dir`, no plugin) on a default-branch checkout, or in an empty dir. What it proposes can end up instructing the reviewer, so `checked_proposal` strips every frontmatter block (inline skills would keep `hooks`), rejects hidden Unicode and warns about steering wording. The user applies and saves proposals by hand. `chat_runs_locked_down` and `proposals_never_carry_frontmatter` guard this.

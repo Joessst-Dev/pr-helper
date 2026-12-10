@@ -231,6 +231,8 @@ pub fn run() {
             commands::delete_user_comment,
             commands::check_user_comment,
             commands::cancel_comment_check,
+            commands::skill_chat_turn,
+            commands::cancel_skill_chat,
             commands::post_findings,
             commands::resume_command,
             commands::list_tracked,

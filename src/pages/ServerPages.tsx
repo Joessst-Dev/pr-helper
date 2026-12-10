@@ -11,6 +11,9 @@ import type { SettingsOverrides } from "../lib/bindings/SettingsOverrides";
 import type { Skill } from "../lib/bindings/Skill";
 import { EMPTY_OVERRIDES } from "../lib/settings";
 import { RegistrySearch, RegistryUpdate } from "../components/RegistrySkills";
+import { SkillChat } from "../components/SkillChat";
+import { splitFrontmatter } from "../lib/skillText";
+import type { SkillProposal } from "../lib/bindings/SkillProposal";
 import { SettingsForm } from "../components/SettingsForm";
 import { useTicketSources } from "../components/TicketSources";
 import { Badge, Button, Card, ErrorBanner, Field, Input, PageHeader, Segmented, Select, Spinner, TextArea } from "../components/ui";
@@ -130,6 +133,8 @@ function ServerSettings({ serverId }: { serverId: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("review");
+  // The skills tab stays mounted once opened, so a draft and its AI chat survive a tab switch.
+  const [skillsOpened, setSkillsOpened] = useState(false);
   const servers = useQuery({ queryKey: ["servers"], queryFn: api.listServers });
   const server = servers.data?.find((s) => s.id === serverId);
 
@@ -172,7 +177,10 @@ function ServerSettings({ serverId }: { serverId: string }) {
       <div className="px-6 py-4">
         <Segmented
           value={tab}
-          onChange={setTab}
+          onChange={(t) => {
+            setTab(t);
+            if (t === "skills") setSkillsOpened(true);
+          }}
           options={[
             { value: "review", label: "Review settings" },
             { value: "repos", label: "Repository overrides" },
@@ -185,7 +193,11 @@ function ServerSettings({ serverId }: { serverId: string }) {
         {tab === "connection" && <ConnectionForm server={server} onSaved={() => {}} />}
         {tab === "review" && <ServerReviewSettings server={server} />}
         {tab === "repos" && <RepoOverrides serverId={server.id} />}
-        {tab === "skills" && <SkillsEditor serverId={server.id} />}
+        {skillsOpened && (
+          <div hidden={tab !== "skills"}>
+            <SkillsEditor serverId={server.id} />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -322,6 +334,8 @@ function RepoOverrides({ serverId }: { serverId: string }) {
 }
 
 interface SkillDraft {
+  /** Tells drafts apart, so another one starts with a fresh AI chat. */
+  key: string;
   id: string | null;
   repo: string;
   name: string;
@@ -368,6 +382,19 @@ export function SkillsEditor({ serverId }: { serverId: string }) {
   });
   const toggle = (s: Skill) => change.mutate(() => api.saveSkill(s.id, { ...s, enabled: !s.enabled }));
 
+  // Frontmatter the user wrote stays; a proposal never has any.
+  const applyProposal = (p: SkillProposal) =>
+    setDraft((d) => {
+      if (!d) return d;
+      const { front } = splitFrontmatter(d.content);
+      return {
+        ...d,
+        content: `${front ? `${front}\n\n` : ""}${p.content}\n`,
+        description: p.description || d.description,
+        name: d.name.trim() ? d.name : p.name,
+      };
+    });
+
   const pickFolder = async () => {
     const dir = await openDialog({ directory: true, title: "Choose a folder containing SKILL.md" });
     if (typeof dir === "string" && draft) {
@@ -385,6 +412,7 @@ export function SkillsEditor({ serverId }: { serverId: string }) {
       <Button
         onClick={() =>
           setDraft({
+            key: crypto.randomUUID(),
             id: null,
             repo: "",
             name: "",
@@ -428,6 +456,7 @@ export function SkillsEditor({ serverId }: { serverId: string }) {
               size="sm"
               onClick={() =>
                 setDraft({
+                  key: crypto.randomUUID(),
                   id: s.id,
                   repo: s.repo ?? "",
                   name: s.name,
@@ -516,6 +545,11 @@ export function SkillsEditor({ serverId }: { serverId: string }) {
                 onChange={(e) => setDraft({ ...draft, content: e.target.value })}
               />
             </Field>
+          )}
+          {!draft.registry && (
+            <div hidden={draft.searching || !!draft.path}>
+              <SkillChat key={draft.key} serverId={serverId} draft={draft} onApply={applyProposal} />
+            </div>
           )}
           {save.error && <ErrorBanner error={errorMessage(save.error)} />}
           <div className="flex gap-2">

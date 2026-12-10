@@ -124,7 +124,7 @@ impl RepoCache {
         }
     }
 
-    async fn has_commit(&self, bare_repo: &Path, sha: &str) -> bool {
+    pub async fn has_commit(&self, bare_repo: &Path, sha: &str) -> bool {
         self.run(
             Some(bare_repo),
             &["cat-file", "-e", &format!("{sha}^{{commit}}")],
@@ -134,34 +134,70 @@ impl RepoCache {
         .is_ok()
     }
 
-    /// Make sure the bare clone has the PR head and base commits. Returns the bare repo path.
-    pub async fn ensure_pr(&self, spec: &FetchSpec<'_>) -> AppResult<PathBuf> {
-        let bare_repo = self.bare_path(spec.server_id, spec.repo);
-        let lock = self.lock_for(&bare_repo).await;
-        let _guard = lock.lock().await;
-
+    /// Creates the bare clone if needed and points `origin` at `clone_url`. The caller holds
+    /// the lock of `bare_repo`.
+    async fn init_bare(&self, bare_repo: &Path, clone_url: &str) -> AppResult<()> {
         if !bare_repo.join("HEAD").exists() {
-            tokio::fs::create_dir_all(&bare_repo).await?;
-            self.run(Some(&bare_repo), &["init", "--bare", "--quiet"], None)
+            tokio::fs::create_dir_all(bare_repo).await?;
+            self.run(Some(bare_repo), &["init", "--bare", "--quiet"], None)
                 .await?;
         }
         // `set-url` fails when an earlier run died between `init` and `remote add`.
         if self
             .run(
-                Some(&bare_repo),
-                &["remote", "set-url", "origin", spec.clone_url],
+                Some(bare_repo),
+                &["remote", "set-url", "origin", clone_url],
                 None,
             )
             .await
             .is_err()
         {
             self.run(
-                Some(&bare_repo),
-                &["remote", "add", "origin", spec.clone_url],
+                Some(bare_repo),
+                &["remote", "add", "origin", clone_url],
                 None,
             )
             .await?;
         }
+        Ok(())
+    }
+
+    /// Fetches the remote's default branch. Returns the bare repo path and the commit.
+    pub async fn ensure_default_branch(
+        &self,
+        server_id: &str,
+        repo: &str,
+        clone_url: &str,
+        auth_header: Option<&str>,
+    ) -> AppResult<(PathBuf, String)> {
+        const TARGET: &str = "refs/pr-helper/default";
+        let bare_repo = self.bare_path(server_id, repo);
+        let lock = self.lock_for(&bare_repo).await;
+        let _guard = lock.lock().await;
+
+        self.init_bare(&bare_repo, clone_url).await?;
+        // No `--depth`: a shallow fetch would break `merge_base` for reviews in the same clone.
+        let refspec = format!("+HEAD:{TARGET}");
+        self.run(
+            Some(&bare_repo),
+            &["fetch", "--no-tags", "--quiet", "origin", &refspec],
+            auth_header,
+        )
+        .await?;
+        let commit = format!("{TARGET}^{{commit}}");
+        let sha = self
+            .run(Some(&bare_repo), &["rev-parse", "--verify", &commit], None)
+            .await?;
+        Ok((bare_repo, sha.trim().to_string()))
+    }
+
+    /// Make sure the bare clone has the PR head and base commits. Returns the bare repo path.
+    pub async fn ensure_pr(&self, spec: &FetchSpec<'_>) -> AppResult<PathBuf> {
+        let bare_repo = self.bare_path(spec.server_id, spec.repo);
+        let lock = self.lock_for(&bare_repo).await;
+        let _guard = lock.lock().await;
+
+        self.init_bare(&bare_repo, spec.clone_url).await?;
 
         let head_target = format!("+{}:refs/pr/{}", spec.pr_ref, spec.number);
         let base_target = format!("+refs/heads/{0}:refs/remotes/origin/{0}", spec.base_ref);
@@ -547,5 +583,48 @@ mod tests {
         );
         cache.remove_worktree(&bare_repo, &wt).await.unwrap();
         assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn fetches_the_default_branch_whatever_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "trunk"]).await;
+        std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+        git(&origin, &["add", "."]).await;
+        git(&origin, &["commit", "-qm", "base"]).await;
+        let first = git(&origin, &["rev-parse", "HEAD"]).await;
+        let cache = RepoCache::new(
+            tmp.path().join("cache"),
+            PathBuf::from("git"),
+            std::env::var("PATH").unwrap_or_default(),
+        );
+        let url = origin.to_string_lossy().into_owned();
+
+        let (bare, sha) = cache
+            .ensure_default_branch("s", "acme/app", &url, None)
+            .await
+            .unwrap();
+        assert_eq!(sha, first);
+        assert!(cache.has_commit(&bare, &sha).await);
+
+        std::fs::write(origin.join("a.txt"), "two\n").unwrap();
+        git(&origin, &["commit", "-qam", "more"]).await;
+        let second = git(&origin, &["rev-parse", "HEAD"]).await;
+        let (_, sha) = cache
+            .ensure_default_branch("s", "acme/app", &url, None)
+            .await
+            .unwrap();
+        assert_eq!(sha, second);
+
+        let dest = tmp.path().join("checkout");
+        cache.add_worktree(&bare, &dest, &sha).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a.txt")).unwrap(),
+            "two\n"
+        );
+        cache.remove_worktree(&bare, &dest).await.unwrap();
+        assert!(!dest.exists());
     }
 }

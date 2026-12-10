@@ -484,6 +484,19 @@ query($q: String!, $cursor: String) {
         self.map_rest_pr(&v, &me)
     }
 
+    async fn repo_clone_url(&self, repo: &str) -> AppResult<String> {
+        let (owner, name) = Self::split_project(repo)?;
+        let resp = self
+            .req(reqwest::Method::GET, &format!("/repos/{owner}/{name}"))
+            .send()
+            .await?;
+        let v: Value = check(NAME, resp).await?.json().await?;
+        v["clone_url"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| AppError::invalid("the repository has no clone URL"))
+    }
+
     async fn post_review(&self, pr: &PullRequest, sub: &ReviewSubmission) -> AppResult<PostResult> {
         let event = match sub.event {
             ReviewEvent::Comment => "COMMENT",
@@ -621,6 +634,30 @@ mod tests {
             settings: SettingsOverrides::default(),
             created_at: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn asks_for_the_clone_url_of_a_repository() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/x/y"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "clone_url": "https://gh/x/y.git" })),
+            )
+            .mount(&mock)
+            .await;
+        let gh = GitHub::new(
+            &server(&format!("{}/api/v3", mock.uri()), None),
+            "tok".into(),
+            None,
+            http_client(),
+        );
+        assert_eq!(
+            gh.repo_clone_url("x/y").await.unwrap(),
+            "https://gh/x/y.git"
+        );
+        assert!(gh.repo_clone_url("x/missing").await.is_err());
     }
 
     #[test]
