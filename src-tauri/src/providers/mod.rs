@@ -91,8 +91,13 @@ pub trait GitProvider: Send + Sync {
     /// knows the requested reviewers) because most callers don't need it;
     /// [`Self::list_open_prs`] includes it.
     async fn review_status(&self, pr: &PullRequest) -> AppResult<PrReviewInfo>;
-    /// Everyone's comments on a PR, for display. The text is author-controlled.
+    /// Everyone's comments on a PR, for display and the thread check. The text is
+    /// author-controlled.
     async fn list_comments(&self, project_id: &str, number: u64) -> AppResult<PrComments>;
+    /// Marks a thread of this PR resolved. `thread_id` is an id from [`Self::list_comments`];
+    /// callers check first that the thread is one they may resolve.
+    async fn resolve_thread(&self, project_id: &str, number: u64, thread_id: &str)
+    -> AppResult<()>;
     /// Looks up a repository by its `owner/name` (or `group/sub/name`) path, in any case.
     async fn find_repo(&self, repo: &str) -> AppResult<RepoLocation>;
     /// `Authorization` header for git over HTTPS.

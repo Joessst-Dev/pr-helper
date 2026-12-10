@@ -12,7 +12,7 @@ use crate::db::models::{
 use crate::env;
 use crate::error::{AppError, AppResult};
 use crate::git::diff::DiffIndex;
-use crate::git::repo_cache::{FetchSpec, TreeEntry};
+use crate::git::repo_cache::{FetchSpec, RepoCache, TreeEntry};
 use crate::providers::GitProvider;
 use crate::review::guard::steering_attempt;
 use crate::review::postprocess::{Processed, finalize_body, process};
@@ -252,6 +252,31 @@ struct Fetched {
     commits: String,
 }
 
+/// Fetches a PR's commits into the repository cache and returns the bare clone.
+pub(crate) async fn fetch_pr(
+    cache: &RepoCache,
+    pr: &PullRequest,
+    pr_ref: &str,
+    auth_header: &str,
+) -> AppResult<PathBuf> {
+    let clone_url = pr.clone_url.as_deref().ok_or_else(|| {
+        AppError::invalid("the provider returned no clone URL for this repository")
+    })?;
+    cache
+        .ensure_pr(&FetchSpec {
+            server_id: &pr.server_id,
+            repo: &pr.repo,
+            clone_url,
+            pr_ref,
+            number: pr.number,
+            base_ref: &pr.base_ref,
+            head_sha: &pr.head_sha,
+            base_sha: pr.base_sha.as_deref(),
+            auth_header: Some(auth_header),
+        })
+        .await
+}
+
 async fn fetch_and_diff(
     svc: &Service,
     review_id: &str,
@@ -259,26 +284,10 @@ async fn fetch_and_diff(
     provider: &dyn GitProvider,
     cancel: &CancellationToken,
 ) -> AppResult<Fetched> {
-    let clone_url = pr.clone_url.as_deref().ok_or_else(|| {
-        AppError::invalid("the provider returned no clone URL for this repository")
-    })?;
     svc.progress(review_id, ProgressKind::Status, "Fetching repository");
     let auth = provider.git_auth_header();
     let pr_ref = provider.pr_fetch_ref(pr.number);
-    let bare_repo = svc
-        .cache
-        .ensure_pr(&FetchSpec {
-            server_id: &pr.server_id,
-            repo: &pr.repo,
-            clone_url,
-            pr_ref: &pr_ref,
-            number: pr.number,
-            base_ref: &pr.base_ref,
-            head_sha: &pr.head_sha,
-            base_sha: pr.base_sha.as_deref(),
-            auth_header: Some(&auth),
-        })
-        .await?;
+    let bare_repo = fetch_pr(&svc.cache, pr, &pr_ref, &auth).await?;
     check_cancel(cancel)?;
 
     let base = svc

@@ -10,4 +10,5 @@ pub mod runner;
 pub mod schema;
 pub mod skill_chat;
 pub mod skills;
+pub mod thread_check;
 pub mod user_comment;

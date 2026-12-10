@@ -30,6 +30,9 @@ import type { TrackedPr } from "./bindings/TrackedPr";
 import type { UserCommentInput } from "./bindings/UserCommentInput";
 import type { SkillChatInput } from "./bindings/SkillChatInput";
 import type { SkillChatReply } from "./bindings/SkillChatReply";
+import type { ResolveThreadsInput } from "./bindings/ResolveThreadsInput";
+import type { ThreadCheck } from "./bindings/ThreadCheck";
+import type { ThreadResolution } from "./bindings/ThreadResolution";
 
 /** Typed wrappers around the Tauri commands in `src-tauri/src/commands.rs`. */
 export const api = {
@@ -55,6 +58,10 @@ export const api = {
   loadTicketImage: (serverId: string, repo: string, key: string, attachmentId: string) =>
     invoke<string>("load_ticket_image", { serverId, repo, key, attachmentId }),
   cancelTicketLoad: (requestId: string) => invoke<boolean>("cancel_ticket_load", { requestId }),
+  checkMyThreads: (serverId: string, projectId: string, number: number, requestId: string) =>
+    invoke<ThreadCheck>("check_my_threads", { serverId, projectId, number, requestId }),
+  cancelThreadCheck: (requestId: string) => invoke<boolean>("cancel_thread_check", { requestId }),
+  resolveThreads: (input: ResolveThreadsInput) => invoke<ThreadResolution[]>("resolve_threads", { input }),
   startReview: (serverId: string, projectId: string, number: number) =>
     invoke<Review>("start_review", { serverId, projectId, number }),
   cancelReview: (reviewId: string) => invoke<boolean>("cancel_review", { reviewId }),

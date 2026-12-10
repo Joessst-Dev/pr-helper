@@ -19,6 +19,7 @@ use crate::git::repo_cache::RepoCache;
 use crate::providers::{GitProvider, make_provider};
 use crate::review::queue::ReviewQueue;
 use crate::review::skill_chat::{self, SkillChatInput, SkillChatReply};
+use crate::review::thread_check::{self, ThreadCheck};
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::secrets::SecretStore;
 use crate::settings::{EffectiveSettings, SettingsOverrides, resolve};
@@ -124,6 +125,8 @@ pub struct Service {
     comment_checks: CancelRegistry,
     /// Running turns of the skill writing chat, so the UI can cancel them.
     skill_chats: CancelRegistry,
+    /// Running checks of the user's comment threads, so the UI can cancel them.
+    thread_checks: CancelRegistry,
 }
 
 /// At most this many cancels for requests that have not started are kept.
@@ -203,6 +206,7 @@ impl Service {
             ticket_loads: CancelRegistry::default(),
             comment_checks: CancelRegistry::default(),
             skill_chats: CancelRegistry::default(),
+            thread_checks: CancelRegistry::default(),
         }))
     }
 
@@ -636,6 +640,25 @@ impl Service {
     pub fn cancel_skill_chat(&self, request_id: &str) -> AppResult<bool> {
         validate_request_id(request_id)?;
         Ok(self.skill_chats.cancel(request_id))
+    }
+
+    /// Judges the user's open threads on a PR; `cancel_thread_check` stops it.
+    pub async fn check_threads(
+        &self,
+        server_id: &str,
+        project_id: &str,
+        number: u64,
+        request_id: &str,
+    ) -> AppResult<ThreadCheck> {
+        validate_request_id(request_id)?;
+        let (cancel, _guard) = self.thread_checks.start(request_id);
+        thread_check::check(self, server_id, project_id, number, cancel).await
+    }
+
+    /// Returns whether a check with this id was running.
+    pub fn cancel_thread_check(&self, request_id: &str) -> AppResult<bool> {
+        validate_request_id(request_id)?;
+        Ok(self.thread_checks.cancel(request_id))
     }
 
     pub fn effective_settings(

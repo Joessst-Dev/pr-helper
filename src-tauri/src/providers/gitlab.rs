@@ -356,6 +356,10 @@ impl GitLab {
                 None
             },
             outdated: false,
+            // GitLab only says whether it is resolvable; a missing role shows when resolving.
+            can_resolve: first["resolvable"].as_bool() == Some(true),
+            // A discussion carries all its notes.
+            truncated: false,
             comments,
         })
     }
@@ -644,6 +648,35 @@ impl GitProvider for GitLab {
             .collect();
         threads.sort_by(|a, b| a.comments[0].created_at.cmp(&b.comments[0].created_at));
         Ok(PrComments { threads, truncated })
+    }
+
+    async fn resolve_thread(
+        &self,
+        project_id: &str,
+        number: u64,
+        thread_id: &str,
+    ) -> AppResult<()> {
+        // The id becomes part of the path, so only a discussion's hex id is accepted.
+        if thread_id.is_empty() || !thread_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(AppError::invalid("invalid discussion id"));
+        }
+        let path =
+            format!("/projects/{project_id}/merge_requests/{number}/discussions/{thread_id}");
+        let resp = self
+            .req(reqwest::Method::PUT, &path)
+            .query(&[("resolved", "true")])
+            .send()
+            .await?;
+        let discussion: Value = check(NAME, resp).await?.json().await?;
+        let still_open = discussion["notes"].as_array().is_some_and(|notes| {
+            notes
+                .iter()
+                .any(|n| n["resolvable"].as_bool() == Some(true) && n["resolved"] == false)
+        });
+        if still_open {
+            return Err(AppError::invalid("GitLab did not resolve the discussion"));
+        }
+        Ok(())
     }
 
     fn git_auth_header(&self) -> String {
@@ -1000,9 +1033,50 @@ mod tests {
             (Some("gone.rs"), Some(4), Some(false))
         );
         assert_eq!(t.comments.len(), 2);
+        assert!(t.can_resolve && !t.truncated);
+        assert!(!out.threads[1].can_resolve);
         assert!(t.comments[1].is_me && !t.comments[0].is_me);
         assert_eq!(t.comments[0].url.as_deref(), Some("https://gl/mr/7#note_3"));
         assert!(out.threads[1].resolved.is_none() && out.threads[1].file.is_none());
+    }
+
+    #[tokio::test]
+    async fn resolves_a_discussion() {
+        let mock = MockServer::start().await;
+        let put = |id: &str, response: ResponseTemplate| {
+            Mock::given(method("PUT"))
+                .and(path(format!(
+                    "/api/v4/projects/42/merge_requests/7/discussions/{id}"
+                )))
+                .and(wiremock::matchers::query_param("resolved", "true"))
+                .respond_with(response)
+                .expect(1)
+        };
+        let discussion = |resolved: bool| {
+            ResponseTemplate::new(200).set_body_json(
+                json!({ "id": "x", "notes": [{ "resolvable": true, "resolved": resolved }] }),
+            )
+        };
+        put("abc1", discussion(true)).mount(&mock).await;
+        put("abc2", discussion(false)).mount(&mock).await;
+        put(
+            "abc3",
+            ResponseTemplate::new(403).set_body_json(json!({ "message": "403 Forbidden" })),
+        )
+        .mount(&mock)
+        .await;
+        let gl = GitLab::new(
+            &server(&mock.uri(), None),
+            "tok".into(),
+            Some("me".into()),
+            http_client(),
+        );
+        gl.resolve_thread("42", 7, "abc1").await.unwrap();
+        assert!(gl.resolve_thread("42", 7, "abc2").await.is_err());
+        let denied = gl.resolve_thread("42", 7, "abc3").await.unwrap_err();
+        assert!(denied.to_string().contains("403"), "{denied}");
+        // Would otherwise leave the discussion's path.
+        assert!(gl.resolve_thread("42", 7, "../../approve").await.is_err());
     }
 
     #[test]

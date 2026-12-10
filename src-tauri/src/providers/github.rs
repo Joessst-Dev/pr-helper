@@ -108,6 +108,8 @@ fn map_comments(pr: &Value, me: &str) -> PrComments {
         line: None,
         resolved: None,
         outdated: false,
+        can_resolve: false,
+        truncated: false,
         comments: vec![c],
     };
     truncated |= more_than_loaded(&pr["comments"]);
@@ -127,7 +129,8 @@ fn map_comments(pr: &Value, me: &str) -> PrComments {
     }
     truncated |= more_than_loaded(&pr["reviewThreads"]);
     for t in nodes(&pr["reviewThreads"]) {
-        truncated |= more_than_loaded(&t["comments"]);
+        let cut_off = more_than_loaded(&t["comments"]);
+        truncated |= cut_off;
         let comments: Vec<PrComment> = nodes(&t["comments"])
             .map(|c| comment(c, me, None))
             .collect();
@@ -140,6 +143,8 @@ fn map_comments(pr: &Value, me: &str) -> PrComments {
             line: t["line"].as_u64().or_else(|| t["originalLine"].as_u64()),
             resolved: t["isResolved"].as_bool(),
             outdated: t["isOutdated"].as_bool().unwrap_or(false),
+            can_resolve: t["viewerCanResolve"].as_bool().unwrap_or(false),
+            truncated: cut_off,
             comments,
         });
     }
@@ -587,7 +592,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(last: 100) {
         totalCount
         nodes {
-          id isResolved isOutdated path line originalLine
+          id isResolved isOutdated viewerCanResolve path line originalLine
           comments(first: 50) { totalCount nodes { id body createdAt url author { login } } }
         }
       }
@@ -607,6 +612,24 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
         let me = data["viewer"]["login"].as_str().unwrap_or_default();
         Ok(map_comments(pr, me))
+    }
+
+    async fn resolve_thread(
+        &self,
+        _project_id: &str,
+        _number: u64,
+        thread_id: &str,
+    ) -> AppResult<()> {
+        // The node id names the thread on its own.
+        const MUTATION: &str = r"
+mutation($id: ID!) {
+  resolveReviewThread(input: { threadId: $id }) { thread { isResolved } }
+}";
+        let data = self.graphql(MUTATION, json!({ "id": thread_id })).await?;
+        if data["resolveReviewThread"]["thread"]["isResolved"].as_bool() != Some(true) {
+            return Err(AppError::invalid("GitHub did not resolve the thread"));
+        }
+        Ok(())
     }
 
     fn git_auth_header(&self) -> String {
@@ -928,7 +951,7 @@ mod tests {
                 { "id": "r4", "body": "Please fix", "state": "CHANGES_REQUESTED", "createdAt": "2026-01-02", "author": null }
             ] },
             "reviewThreads": { "totalCount": 2, "nodes": [{
-                "id": "t1", "isResolved": true, "isOutdated": true, "path": "src/a.rs", "line": null, "originalLine": 7,
+                "id": "t1", "isResolved": true, "isOutdated": true, "viewerCanResolve": true, "path": "src/a.rs", "line": null, "originalLine": 7,
                 "comments": { "totalCount": 3, "nodes": [c("t1c1", "bob", "2026-01-01", "Inline"), c("t1c2", "me", "2026-01-04", "Done")] }
             }] }
         });
@@ -944,6 +967,9 @@ mod tests {
         assert_eq!(inline.line, Some(7));
         assert_eq!(inline.resolved, Some(true));
         assert!(inline.outdated);
+        assert!(inline.can_resolve);
+        assert!(inline.truncated, "one of its three comments is missing");
+        assert!(!out.threads[2].can_resolve && !out.threads[2].truncated);
         assert!(inline.comments[1].is_me && !inline.comments[0].is_me);
         assert_eq!(out.threads[1].comments[0].author, "ghost");
         assert_eq!(
@@ -955,6 +981,40 @@ mod tests {
             Some(ReviewerState::Approved)
         );
         assert!(out.threads[2].resolved.is_none() && out.threads[2].file.is_none());
+    }
+
+    #[tokio::test]
+    async fn resolves_a_review_thread() {
+        let mock = MockServer::start().await;
+        let answer = |id: &str, body: Value| {
+            Mock::given(method("POST"))
+                .and(path("/api/graphql"))
+                .and(wiremock::matchers::body_string_contains(
+                    "resolveReviewThread",
+                ))
+                .and(body_partial_json(json!({ "variables": { "id": id } })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+        };
+        let resolved = |state: bool| json!({ "data": { "resolveReviewThread": { "thread": { "isResolved": state } } } });
+        answer("T_ok", resolved(true)).mount(&mock).await;
+        answer("T_open", resolved(false)).mount(&mock).await;
+        answer(
+            "T_denied",
+            json!({ "data": null, "errors": [{ "message": "Resource not accessible by personal access token" }] }),
+        )
+        .mount(&mock)
+        .await;
+        let gh = GitHub::new(
+            &server(&format!("{}/api/v3", mock.uri()), None),
+            "tok".into(),
+            Some("me".into()),
+            http_client(),
+        );
+        gh.resolve_thread("x/y", 12, "T_ok").await.unwrap();
+        assert!(gh.resolve_thread("x/y", 12, "T_open").await.is_err());
+        let denied = gh.resolve_thread("x/y", 12, "T_denied").await.unwrap_err();
+        assert!(denied.to_string().contains("not accessible"), "{denied}");
     }
 
     #[tokio::test]
