@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{
-    GitProvider, PostResult, PrFilter, PrReviewInfo, ReviewEvent, ReviewSubmission,
+    GitProvider, PostResult, PrFilter, PrReviewInfo, RepoLocation, ReviewEvent, ReviewSubmission,
     basic_auth_header, check, fold_comment,
 };
 use crate::db::models::{
@@ -484,17 +484,21 @@ query($q: String!, $cursor: String) {
         self.map_rest_pr(&v, &me)
     }
 
-    async fn repo_clone_url(&self, repo: &str) -> AppResult<String> {
+    async fn find_repo(&self, repo: &str) -> AppResult<RepoLocation> {
         let (owner, name) = Self::split_project(repo)?;
         let resp = self
             .req(reqwest::Method::GET, &format!("/repos/{owner}/{name}"))
             .send()
             .await?;
         let v: Value = check(NAME, resp).await?.json().await?;
-        v["clone_url"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| AppError::invalid("the repository has no clone URL"))
+        let (Some(path), Some(clone_url)) = (v["full_name"].as_str(), v["clone_url"].as_str())
+        else {
+            return Err(AppError::invalid("unexpected repository payload"));
+        };
+        Ok(RepoLocation {
+            path: path.to_string(),
+            clone_url: clone_url.to_string(),
+        })
     }
 
     async fn post_review(&self, pr: &PullRequest, sub: &ReviewSubmission) -> AppResult<PostResult> {
@@ -637,13 +641,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asks_for_the_clone_url_of_a_repository() {
+    async fn finds_a_repository_by_any_spelling() {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/api/v3/repos/x/y"))
+            .and(path("/api/v3/repos/X/Y"))
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "clone_url": "https://gh/x/y.git" })),
+                ResponseTemplate::new(200).set_body_json(
+                    json!({ "full_name": "x/y", "clone_url": "https://gh/x/y.git" }),
+                ),
             )
             .mount(&mock)
             .await;
@@ -653,11 +658,12 @@ mod tests {
             None,
             http_client(),
         );
+        let found = gh.find_repo("X/Y").await.unwrap();
         assert_eq!(
-            gh.repo_clone_url("x/y").await.unwrap(),
-            "https://gh/x/y.git"
+            (found.path.as_str(), found.clone_url.as_str()),
+            ("x/y", "https://gh/x/y.git")
         );
-        assert!(gh.repo_clone_url("x/missing").await.is_err());
+        assert!(gh.find_repo("x/missing").await.is_err());
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! checked in code before they are shown.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,8 @@ use ts_rs::TS;
 use crate::db::new_id;
 use crate::env;
 use crate::error::{AppError, AppResult};
+use crate::git::repo_cache::RepoCache;
+use crate::providers::RepoLocation;
 use crate::review::guard::steering_attempt;
 use crate::review::prompt::{SkillChatContext, skill_chat_prompt, skill_chat_system_prompt};
 use crate::review::runner::{self, RunRequest, ToolPolicy};
@@ -27,6 +30,8 @@ use crate::skill_registry::{
 };
 
 const CHAT_TIMEOUT: Duration = Duration::from_mins(5);
+/// Generous, because git can't resume: a large first clone that is cut off starts over.
+const FETCH_TIMEOUT: Duration = Duration::from_mins(10);
 const MAX_MESSAGE_CHARS: usize = 8_000;
 /// Older messages are left out of the prompt beyond these.
 const MAX_HISTORY_MESSAGES: usize = 40;
@@ -188,22 +193,30 @@ fn history(messages: &[SkillChatMessage]) -> (Vec<(bool, String)>, usize) {
 }
 
 /// Fetches the default branch in its own task, so that cancelling returns at once without
-/// killing git while it writes to the clone that reviews share.
+/// killing git while it writes to the clone that reviews share. The task gives up after
+/// `limit`, so a stalled connection can't keep the clone locked.
 async fn fetch_default_branch(
-    svc: &Service,
-    server_id: &str,
-    repo: &str,
+    cache: Arc<RepoCache>,
+    server_id: String,
+    found: RepoLocation,
+    auth_header: String,
+    limit: Duration,
     cancel: &CancellationToken,
 ) -> AppResult<(PathBuf, String)> {
-    let (server, provider) = svc.provider_for(server_id)?;
-    let cache = svc.cache.clone();
-    let repo = repo.to_string();
     let fetch = tokio::spawn(async move {
-        let url = provider.repo_clone_url(&repo).await?;
-        let auth = provider.git_auth_header();
-        cache
-            .ensure_default_branch(&server.id, &repo, &url, Some(&auth))
-            .await
+        let fetched = cache.ensure_default_branch(
+            &server_id,
+            &found.path,
+            &found.clone_url,
+            Some(&auth_header),
+        );
+        // Dropping the future kills git.
+        tokio::time::timeout(limit, fetched).await.map_err(|_| {
+            AppError::Git(format!(
+                "fetching took longer than {} minutes",
+                limit.as_secs() / 60
+            ))
+        })?
     });
     tokio::select! {
         r = fetch => r.map_err(|e| AppError::Git(format!("fetching failed: {e}")))?,
@@ -217,11 +230,31 @@ async fn check_out(
     repo: &str,
     dest: PathBuf,
     cancel: &CancellationToken,
+    on_fetch: &(dyn Fn(bool) + Send + Sync),
 ) -> AppResult<Checkout> {
-    let bare_repo = svc.cache.bare_path(&input.server_id, repo);
+    let (server, provider) = svc.provider_for(&input.server_id)?;
+    // The forge's spelling, so a differently typed name shares the clone that reviews use.
+    let found = tokio::select! {
+        r = provider.find_repo(repo) => r?,
+        () = cancel.cancelled() => return Err(AppError::Cancelled),
+    };
+    let bare_repo = svc.cache.bare_path(&server.id, &found.path);
     let (bare_repo, sha) = match &input.base_sha {
         Some(sha) if svc.cache.has_commit(&bare_repo, sha).await => (bare_repo, sha.clone()),
-        _ => fetch_default_branch(svc, &input.server_id, repo, cancel).await?,
+        _ => {
+            on_fetch(true);
+            let fetched = fetch_default_branch(
+                svc.cache.clone(),
+                server.id,
+                found,
+                provider.git_auth_header(),
+                FETCH_TIMEOUT,
+                cancel,
+            )
+            .await;
+            on_fetch(false);
+            fetched?
+        }
     };
     svc.cache.add_worktree(&bare_repo, &dest, &sha).await?;
     Ok(Checkout {
@@ -396,6 +429,7 @@ async fn run_turn(
     input: &SkillChatInput,
     dir: &Path,
     cancel: CancellationToken,
+    on_fetch: &(dyn Fn(bool) + Send + Sync),
 ) -> AppResult<SkillChatReply> {
     let repo = repo_of(input);
     let settings = svc.effective_settings(&input.server_id, repo)?;
@@ -405,7 +439,8 @@ async fn run_turn(
     let mut checkout = None;
     let mut code_error = None;
     if let Some(repo) = repo {
-        match check_out(svc, input, repo, dir.join("worktree"), &cancel).await {
+        let dest = dir.join("worktree");
+        match check_out(svc, input, repo, dest, &cancel, on_fetch).await {
             Ok(c) => checkout = Some(c),
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
             // Still useful without the code, as long as the user is told.
@@ -440,7 +475,7 @@ async fn run_turn(
     ))
 }
 
-/// One turn of the chat.
+/// One turn of the chat. `on_fetch` is told when fetching the repository starts and ends.
 ///
 /// # Errors
 /// Fails on invalid input, when the `claude` CLI can't be found, when the run fails, times out
@@ -450,10 +485,11 @@ pub async fn turn(
     svc: &Service,
     input: &SkillChatInput,
     cancel: CancellationToken,
+    on_fetch: &(dyn Fn(bool) + Send + Sync),
 ) -> AppResult<SkillChatReply> {
     validate(input)?;
     let dir = svc.cache.review_dir(&format!("skill-chat-{}", new_id()));
-    let result = run_turn(svc, input, &dir, cancel).await;
+    let result = run_turn(svc, input, &dir, cancel, on_fetch).await;
     // Missing when the turn failed before it needed a directory.
     let _ = tokio::fs::remove_dir_all(&dir).await;
     result
@@ -600,6 +636,37 @@ mod tests {
         );
         let r = reply_from(raw, &i, Some("abc".into()), None, None);
         assert_eq!(r.notes, "invented");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_fetch_gives_up_and_frees_the_clone() {
+        // Accepts connections and never answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/acme/app.git", listener.local_addr().unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Arc::new(RepoCache::new(
+            tmp.path().join("cache"),
+            PathBuf::from("git"),
+            std::env::var("PATH").unwrap_or_default(),
+        ));
+        let fetch = |limit| {
+            let found = RepoLocation {
+                path: "acme/app".into(),
+                clone_url: url.clone(),
+            };
+            let cache = cache.clone();
+            async move {
+                let cancel = CancellationToken::new();
+                fetch_default_branch(cache, "s".into(), found, String::new(), limit, &cancel).await
+            }
+        };
+        let second = Duration::from_secs(1);
+        for _ in 0..2 {
+            // The second attempt would hang on the lock if the first still held it.
+            let outcome = tokio::time::timeout(Duration::from_secs(20), fetch(second)).await;
+            let error = outcome.expect("the fetch gave up").unwrap_err();
+            assert!(error.to_string().contains("took longer"), "{error}");
+        }
     }
 
     #[test]

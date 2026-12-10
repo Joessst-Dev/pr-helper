@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SkillsEditor } from "../pages/ServerPages";
@@ -11,6 +11,13 @@ const api = vi.hoisted(() => ({
   saveSkill: vi.fn(),
   skillChatTurn: vi.fn(),
   cancelSkillChat: vi.fn(),
+}));
+const events = vi.hoisted(() => ({ listeners: new Map<string, (e: { payload: unknown }) => void>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, handler: (e: { payload: unknown }) => void) => {
+    events.listeners.set(name, handler);
+    return Promise.resolve(() => {});
+  },
 }));
 vi.mock("../lib/api", () => ({ api, errorMessage: (e: unknown) => String(e) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -137,6 +144,22 @@ describe("writing a skill with AI", () => {
     answer(reply());
     await Promise.resolve();
     expect(screen.queryByRole("region", { name: "Proposed skill" })).toBeNull();
+  });
+
+  it("says that it is fetching the repository, for its own turn only", async () => {
+    api.skillChatTurn.mockReturnValue(new Promise(() => {}));
+    const user = await openChat("Edit");
+    await say(user, "Go");
+    const [, requestId] = api.skillChatTurn.mock.calls[0];
+    const emit = (id: string, fetching: boolean) =>
+      act(() => events.listeners.get("skill-chat-fetching")!({ payload: { requestId: id, fetching } }));
+
+    emit("someone-else", true);
+    expect(screen.getByRole("status")).toHaveTextContent("Thinking…");
+    emit(requestId, true);
+    expect(screen.getByRole("status")).toHaveTextContent("Fetching the repository…");
+    emit(requestId, false);
+    expect(screen.getByRole("status")).toHaveTextContent("Thinking…");
   });
 
   it("says when the repository could not be read and why a proposal was dropped", async () => {

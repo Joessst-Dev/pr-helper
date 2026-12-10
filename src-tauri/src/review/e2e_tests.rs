@@ -11,7 +11,7 @@ use crate::db::Db;
 use crate::db::models::*;
 use crate::error::{AppError, AppResult};
 use crate::providers::{
-    GitProvider, PostResult, PrFilter, PrReviewInfo, ReviewEvent, ReviewSubmission,
+    GitProvider, PostResult, PrFilter, PrReviewInfo, RepoLocation, ReviewEvent, ReviewSubmission,
 };
 use crate::review::post::{PostRequest, SubmitMode, post_findings};
 use crate::review::queue;
@@ -73,11 +73,15 @@ impl GitProvider for FakeProvider {
     async fn list_comments(&self, _p: &str, _n: u64) -> AppResult<PrComments> {
         Ok(PrComments::default())
     }
-    async fn repo_clone_url(&self, _repo: &str) -> AppResult<String> {
-        self.pr
-            .clone_url
-            .clone()
-            .ok_or_else(|| AppError::invalid("no clone URL"))
+    async fn find_repo(&self, _repo: &str) -> AppResult<RepoLocation> {
+        Ok(RepoLocation {
+            path: self.pr.repo.clone(),
+            clone_url: self
+                .pr
+                .clone_url
+                .clone()
+                .ok_or_else(|| AppError::invalid("no clone URL"))?,
+        })
     }
     fn git_auth_header(&self) -> String {
         "Authorization: Basic dGVzdA==".into()
@@ -819,8 +823,20 @@ async fn skill_chat_reads_the_default_branch() {
     let origin = dir.join("origin");
     let head = git(&origin, &["rev-parse", "main"]);
 
-    let mut input = skill_chat_input(&h, Some("acme/app"));
+    // Typed in another case than the forge spells it.
+    let mut input = skill_chat_input(&h, Some("Acme/App"));
     let reply = h.svc.skill_chat_turn(&input, "chat-1").await.unwrap();
+    let bare = |repo| h.svc.cache.bare_path(&h.pr.server_id, repo);
+    assert!(bare("acme/app").exists() && !bare("Acme/App").exists());
+    let fetches = || {
+        let events = h.sink.fetches.lock().unwrap();
+        events
+            .iter()
+            .map(|e| (e.request_id.clone(), e.fetching))
+            .collect::<Vec<_>>()
+    };
+    let first = [("chat-1".to_string(), true), ("chat-1".to_string(), false)];
+    assert_eq!(fetches(), first);
     assert_eq!(reply.commit.as_deref(), Some(head.as_str()));
     assert_eq!(reply.code_error, None);
     assert_eq!(reply.notes, "lib.rs has fn a, b, c");
@@ -831,7 +847,7 @@ async fn skill_chat_reads_the_default_branch() {
     let cwd = std::fs::read_to_string(dir.join("cwd.txt")).unwrap();
     assert!(cwd.trim().ends_with("worktree") && cwd.contains("skill-chat-"));
     let prompt = std::fs::read_to_string(dir.join("prompt.txt")).unwrap();
-    assert!(prompt.contains("acme/app") && prompt.contains("Rules for unsafe calls"));
+    assert!(prompt.contains("Acme/App") && prompt.contains("Rules for unsafe calls"));
     assert!(!std::path::Path::new(cwd.trim()).exists());
     // Nothing is saved by a chat.
     assert!(h.svc.db.list_skills(&h.pr.server_id).unwrap().is_empty());
@@ -842,6 +858,7 @@ async fn skill_chat_reads_the_default_branch() {
     let again = h.svc.skill_chat_turn(&input, "chat-2").await.unwrap();
     assert_eq!(again.commit.as_deref(), Some(head.as_str()));
     assert_eq!(again.code_error, None);
+    assert_eq!(fetches(), first, "no second fetch");
 
     // A repository that can't be fetched still gets an answer, and says why it has no code.
     input.base_sha = None;

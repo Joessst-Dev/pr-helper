@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Sparkles, TriangleAlert } from "lucide-react";
 import { api, errorMessage } from "../lib/api";
 import type { SkillChatMessage } from "../lib/bindings/SkillChatMessage";
+import type { SkillChatFetching } from "../lib/bindings/SkillChatFetching";
 import type { SkillProposal } from "../lib/bindings/SkillProposal";
+import { useSkillChatFetching } from "../lib/events";
 import { formatCost } from "../lib/format";
 import { lineDiff } from "../lib/lineDiff";
 import { splitFrontmatter } from "../lib/skillText";
@@ -46,6 +48,12 @@ function useSkillChat(serverId: string) {
   const running = useRef<{ id: string; text: string; before: SkillChatMessage[] } | null>(null);
   const [chat, setChat] = useState<Chat>(NEW_CHAT);
   const [input, setInput] = useState("");
+  const [fetching, setFetching] = useState(false);
+  useSkillChatFetching(
+    useCallback((e: SkillChatFetching) => {
+      if (e.requestId === running.current?.id) setFetching(e.fetching);
+    }, []),
+  );
 
   const cancel = () => {
     if (running.current) void api.cancelSkillChat(running.current.id).catch(() => {});
@@ -64,6 +72,7 @@ function useSkillChat(serverId: string) {
     if (!text || running.current) return;
     const turn = { id: crypto.randomUUID(), text, before: chat.messages };
     running.current = turn;
+    setFetching(false);
     const messages: SkillChatMessage[] = [...chat.messages, { role: "user", text }];
     setChat((c) => ({ ...c, messages, busy: true, error: null, proposalError: null }));
     setInput("");
@@ -117,7 +126,7 @@ function useSkillChat(serverId: string) {
     setInput("");
   };
   const dropProposal = () => setChat((c) => ({ ...c, pending: null }));
-  return { ...chat, input, setInput, send, stop, reset, dropProposal };
+  return { ...chat, fetching, input, setInput, send, stop, reset, dropProposal };
 }
 
 function Elapsed() {
@@ -169,7 +178,9 @@ function ProposalCard({
   onDismiss: () => void;
 }) {
   const { proposal, asked } = pending;
-  const diff = lineDiff(splitFrontmatter(draft.content).body.trimEnd(), proposal.content);
+  const body = splitFrontmatter(draft.content).body.trimEnd();
+  // Typing in the chat renders this again, and the diff is quadratic in the number of lines.
+  const diff = useMemo(() => lineDiff(body, proposal.content), [body, proposal.content]);
   const edited = draft.content !== asked.content || draft.description !== asked.description;
   return (
     <div className="space-y-2 rounded-md border border-line bg-panel p-3" role="region" aria-label="Proposed skill">
@@ -294,7 +305,7 @@ export function SkillChat({
               Stop
             </Button>
             <span className="flex items-center gap-1.5 text-xs text-muted" role="status">
-              <Spinner className="size-3.5" /> Thinking… <Elapsed />
+              <Spinner className="size-3.5" /> {chat.fetching ? "Fetching the repository…" : "Thinking…"} <Elapsed />
             </span>
           </>
         )}

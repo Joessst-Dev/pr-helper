@@ -52,6 +52,16 @@ pub trait UiSink: Send + Sync {
     fn review_updated(&self, review: &Review);
     fn tracked_updated(&self);
     fn notify(&self, title: &str, body: &str);
+    fn skill_chat_fetching(&self, event: &SkillChatFetching);
+}
+
+/// A turn of the skill writing chat started or finished fetching its repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SkillChatFetching {
+    pub request_id: String,
+    pub fetching: bool,
 }
 
 /// Builds the provider client for a server and its token. Tests swap in a fake.
@@ -613,7 +623,13 @@ impl Service {
     ) -> AppResult<SkillChatReply> {
         validate_request_id(request_id)?;
         let (cancel, _guard) = self.skill_chats.start(request_id);
-        skill_chat::turn(self, input, cancel).await
+        let on_fetch = |fetching| {
+            self.sink.skill_chat_fetching(&SkillChatFetching {
+                request_id: request_id.to_string(),
+                fetching,
+            });
+        };
+        skill_chat::turn(self, input, cancel, &on_fetch).await
     }
 
     /// Returns whether a turn with this id was running.
@@ -688,12 +704,14 @@ impl Service {
 
 #[cfg(test)]
 pub mod testing {
+    use super::SkillChatFetching;
     use super::*;
 
     #[derive(Default)]
     pub struct RecordingSink {
         pub notifications: Mutex<Vec<(String, String)>>,
         pub updates: Mutex<Vec<Review>>,
+        pub fetches: Mutex<Vec<SkillChatFetching>>,
     }
 
     impl UiSink for RecordingSink {
@@ -702,6 +720,9 @@ pub mod testing {
             self.updates.lock().unwrap().push(review.clone());
         }
         fn tracked_updated(&self) {}
+        fn skill_chat_fetching(&self, event: &SkillChatFetching) {
+            self.fetches.lock().unwrap().push(event.clone());
+        }
         fn notify(&self, title: &str, body: &str) {
             self.notifications
                 .lock()
