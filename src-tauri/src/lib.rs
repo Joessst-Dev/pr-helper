@@ -8,6 +8,7 @@ pub mod review;
 pub mod secrets;
 pub mod service;
 pub mod settings;
+pub mod skill_registry;
 pub mod tickets;
 pub mod watcher;
 
@@ -246,6 +247,11 @@ pub fn run() {
             commands::list_skills,
             commands::save_skill,
             commands::delete_skill,
+            commands::search_registry_skills,
+            commands::preview_registry_skill,
+            commands::preview_registry_update,
+            commands::install_registry_skill,
+            commands::update_registry_skill,
             commands::check_environment,
         ])
         .build(tauri::generate_context!())

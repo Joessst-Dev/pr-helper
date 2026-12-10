@@ -29,6 +29,7 @@ The user runs and builds the app on **macOS**. A Linux sandbox may be used only 
   - Critical files: the reviewer also returns up to five `critical_files` (path, reason, focus lines) for the user to read by hand. `postprocess` keeps only paths in the diff, and `pipeline` snapshots them into `review_files` from the bare repo (`RepoCache::tree_entry`/`show_blob`, never the checkout, so PR symlinks can't escape). Only the latest review of a PR keeps the code; `complete_review` marks older snapshots `pruned`. The UI (`CriticalFiles.tsx`) highlights them with shiki via `src/lib/highlight.ts`, rendered as React spans, never innerHTML.
   - `skills` packages configured skills as a `--plugin-dir` plugin.
 - `tickets/`: linked Jira tickets as review context. `extract_keys` finds keys from allow-listed projects only. `jira.rs` is the REST v2 client (Cloud Basic auth, Server/DC Bearer). `mcp.rs` is the alternative MCP fetcher, and `render.rs` writes `tickets.md` into the context dir. Ticket sources are app-level (`ticket_sources` table). Each server or repo picks one through the `ticketSourceId`/`ticketProjectKeys`/`ticketScopeCheck` settings. A fetch failure never fails a review.
+- `skill_registry/`: search and install from skills.sh (the undocumented, unauthenticated `/api/search` and `/api/download` endpoints the `skills` CLI uses). `snapshot.rs` validates a download (paths, sizes, hidden characters, digest). Installed skills are fixed copies in `skills.registry_files`; install and update refetch and require the previewed digest. Only the search text and the chosen skill are sent. `cargo test real_skills_sh -- --ignored` checks the live API.
 - `watcher.rs` polls tracked PRs. `decide()` is the pure decision logic.
 - `settings.rs` resolves settings in the order defaults → global → server → repo.
 
@@ -63,9 +64,11 @@ API tokens are stored only in the OS keychain (`secrets.rs`, macOS Keychain via 
 
 ## Reviewer isolation
 
-The PR checkout is untrusted. The runner must keep `--setting-sources user` (otherwise the PR's `.claude/settings.json` hooks execute; verified), `--strict-mcp-config`, and `--tools Read Grep Glob Skill`. The reviewer has no Bash and no write access. Review material (diff, commits, description) goes into a context dir passed with `--add-dir`.
+The PR checkout is untrusted. The runner must keep `--setting-sources user` (otherwise the PR's `.claude/settings.json` hooks execute; verified), `--strict-mcp-config`, `--tools Read Grep Glob Skill`, and `--settings` with `disableSkillShellExecution`. `--allowed-tools` is only `Skill`: never allow `Read`, `Grep` or `Glob` there, which would open every file on the machine (verified). Without a rule they work in the checkout and the `--add-dir` dirs (context and plugin) only. The reviewer has no Bash and no write access. Review material (diff, commits, description) goes into a context dir passed with `--add-dir`.
 
 Everything from the PR is author-controlled, including the title, description, commits and diff. The system prompt treats it as data. Before auto-approving, `review/guard.rs` checks the PR text for reviewer-directed wording, and if it finds any it skips the auto-approval and asks the user to approve by hand. Never weaken that check without a replacement. Git runs with LFS smudging and hooks disabled (`repo_cache.rs`).
+
+Skills from skills.sh are third-party. A skill's frontmatter `hooks` run commands during a review (verified), so `review/skills.rs` replaces the whole frontmatter of an installed skill with only `name` and `description`. Never copy other keys over. Folder and inline skills are the user's own and keep theirs.
 
 Tickets are fetched by the app before the review, never by the reviewer. Ticket text is untrusted too: it goes into `tickets.md` as fenced data and into the auto-approve guard. The optional MCP ticket fetcher is a separate run (`ToolPolicy::TicketFetcher` in `runner.rs`) with these properties:
 - `--tools ""`, so it has no built-in tools.

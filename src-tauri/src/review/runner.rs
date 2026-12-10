@@ -17,6 +17,15 @@ const EXIT_GRACE: Duration = Duration::from_secs(10);
 /// Built-in tools the reviewer gets. No Bash, no writes, no network.
 pub const REVIEWER_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Skill"];
 
+/// The only tool allowed outright. `Read`, `Grep` and `Glob` must stay off this list: an allow
+/// rule for them opens every file on the machine. Without one the CLI permits them in the
+/// working directory and the `--add-dir` directories only, symlinks resolved.
+const REVIEWER_ALLOWED_TOOLS: &str = "Skill";
+
+/// Replaces a skill's inline shell commands with a placeholder. Without Bash the CLI refuses
+/// them anyway, but then the whole skill fails to load.
+const REVIEWER_SETTINGS: &str = r#"{"disableSkillShellExecution":true}"#;
+
 /// Which tools a run may use.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolPolicy {
@@ -72,10 +81,10 @@ impl RunRequest {
                 a.extend(["--permission-mode".into(), "default".into()]);
                 // Ignore MCP servers the checkout declares in its .mcp.json, too.
                 a.push("--strict-mcp-config".into());
+                a.extend(["--settings".into(), REVIEWER_SETTINGS.into()]);
                 a.push("--tools".into());
                 a.extend(REVIEWER_TOOLS.iter().map(ToString::to_string));
-                a.push("--allowed-tools".into());
-                a.extend(REVIEWER_TOOLS.iter().map(ToString::to_string));
+                a.extend(["--allowed-tools".into(), REVIEWER_ALLOWED_TOOLS.into()]);
             }
             ToolPolicy::TicketFetcher { allowed } => {
                 // Every other loaded MCP tool (all of the user's servers and connectors are
@@ -89,7 +98,8 @@ impl RunRequest {
                 a.extend(allowed.iter().cloned());
             }
         }
-        for d in &self.add_dirs {
+        // A skill's reference files live in the plugin directory, so it must be readable too.
+        for d in self.add_dirs.iter().chain(&self.plugin_dir) {
             a.push("--add-dir".into());
             a.push(d.to_string_lossy().into_owned());
         }
@@ -412,6 +422,9 @@ mod tests {
         assert!(args.contains("--permission-mode default"));
         assert!(args.contains("--strict-mcp-config"));
         assert!(args.contains("--tools Read Grep Glob Skill"));
+        // No blanket read rule: that would open every file on the machine.
+        assert!(args.contains("--allowed-tools Skill --add-dir /ctx --add-dir /plugin"));
+        assert!(args.contains(r#"--settings {"disableSkillShellExecution":true}"#));
         assert!(!args.contains("Bash"));
         assert!(args.contains("--add-dir /ctx"));
         assert!(args.contains("--plugin-dir /plugin"));

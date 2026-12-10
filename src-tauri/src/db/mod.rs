@@ -10,8 +10,9 @@ use crate::error::{AppError, AppResult};
 use crate::settings::{AppConfig, SettingsOverrides};
 use models::{
     CriticalFile, CriticalFileContent, FileNote, Finding, FindingSource, ProviderKind, PullRequest,
-    Review, ReviewFile, ReviewStatus, ReviewTrigger, Server, ServerInput, Severity, Side, Skill,
-    SkillInput, TicketRef, TicketSource, TicketSourceInput, TicketSourceKind, TrackedPr, Verdict,
+    RegistryRef, Review, ReviewFile, ReviewStatus, ReviewTrigger, Server, ServerInput, Severity,
+    Side, Skill, SkillFile, SkillInput, TicketRef, TicketSource, TicketSourceInput,
+    TicketSourceKind, TrackedPr, Verdict,
 };
 
 pub fn now() -> String {
@@ -270,9 +271,75 @@ impl Db {
             description: r.get("description")?,
             path: r.get("path")?,
             content: r.get("content")?,
+            registry: r
+                .get::<_, Option<String>>("registry")?
+                .and_then(|raw| json_or_default(&raw, "skill origin")),
+            files: r
+                .get::<_, Option<String>>("registry_files")?
+                .map_or_default(|raw| json_or_default(&raw, "skill files")),
             enabled: r.get("enabled")?,
             created_at: r.get("created_at")?,
         })
+    }
+
+    pub fn get_skill(&self, id: &str) -> AppResult<Skill> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT * FROM skills WHERE id = ?1",
+                [id],
+                Self::skill_from_row,
+            )
+            .optional()
+        })?
+        .ok_or_else(|| AppError::NotFound(format!("skill {id}")))
+    }
+
+    pub fn insert_registry_skill(
+        &self,
+        server_id: &str,
+        repo: Option<&str>,
+        name: &str,
+        description: &str,
+        origin: &RegistryRef,
+        files: &[SkillFile],
+    ) -> AppResult<Skill> {
+        let id = new_id();
+        let origin = serde_json::to_string(origin)?;
+        let files = serde_json::to_string(files)?;
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO skills (id, server_id, repo, name, description, registry, registry_files, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
+                params![
+                    id,
+                    server_id,
+                    non_empty(repo),
+                    name,
+                    description,
+                    origin,
+                    files,
+                    now()
+                ],
+            )
+        })?;
+        self.get_skill(&id)
+    }
+
+    pub fn replace_registry_snapshot(
+        &self,
+        id: &str,
+        origin: &RegistryRef,
+        files: &[SkillFile],
+    ) -> AppResult<Skill> {
+        let origin = serde_json::to_string(origin)?;
+        let files = serde_json::to_string(files)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE skills SET registry = ?2, registry_files = ?3 WHERE id = ?1",
+                params![id, origin, files],
+            )
+        })?;
+        self.get_skill(id)
     }
 
     pub fn list_skills(&self, server_id: &str) -> AppResult<Vec<Skill>> {
@@ -320,13 +387,7 @@ impl Db {
                 ],
             )
         })?;
-        self.with(|c| {
-            c.query_row(
-                "SELECT * FROM skills WHERE id = ?1",
-                [&id],
-                Self::skill_from_row,
-            )
-        })
+        self.get_skill(&id)
     }
 
     pub fn delete_skill(&self, id: &str) -> AppResult<()> {

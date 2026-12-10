@@ -17,10 +17,11 @@ use crate::providers::PrFilter;
 use crate::review::post::{self, PostOutcome, PostRequest};
 use crate::review::postprocess::{Attribution, CommentCheck, check_comment};
 use crate::review::queue;
-use crate::review::skills::validate_skill_dir;
+use crate::review::skills;
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::service::{ProgressEvent, Service, TicketLoad, TicketPlan};
 use crate::settings::{AppConfig, EffectiveSettings, SettingsOverrides};
+use crate::skill_registry::{self, RegistryHit, RegistryInstall, RegistryPreview};
 
 type Svc<'a> = State<'a, Arc<Service>>;
 
@@ -515,24 +516,45 @@ pub fn list_skills(svc: Svc<'_>, server_id: String) -> AppResult<Vec<Skill>> {
 
 #[tauri::command(async)]
 pub fn save_skill(svc: Svc<'_>, id: Option<String>, input: SkillInput) -> AppResult<Skill> {
-    if input.name.trim().is_empty() {
-        return Err(AppError::invalid("skill name is required"));
-    }
-    match (&input.path, &input.content) {
-        (Some(p), _) if !p.trim().is_empty() => validate_skill_dir(std::path::Path::new(p.trim()))?,
-        (_, Some(c)) if !c.trim().is_empty() => {}
-        _ => {
-            return Err(AppError::invalid(
-                "choose a skill folder or write the skill content",
-            ));
-        }
-    }
-    svc.db.upsert_skill(id.as_deref(), &input)
+    skills::save_skill(&svc.db, id.as_deref(), input)
 }
 
 #[tauri::command]
 pub fn delete_skill(svc: Svc<'_>, id: String) -> AppResult<()> {
     svc.db.delete_skill(&id)
+}
+
+#[tauri::command]
+pub async fn search_registry_skills(svc: Svc<'_>, query: String) -> AppResult<Vec<RegistryHit>> {
+    svc.skill_registry.search(&query).await
+}
+
+#[tauri::command]
+pub async fn preview_registry_skill(
+    svc: Svc<'_>,
+    source: String,
+    slug: String,
+) -> AppResult<RegistryPreview> {
+    skill_registry::preview(&svc.skill_registry, &source, &slug).await
+}
+
+#[tauri::command]
+pub async fn preview_registry_update(svc: Svc<'_>, skill_id: String) -> AppResult<RegistryPreview> {
+    skill_registry::preview_update(&svc.db, &svc.skill_registry, &skill_id).await
+}
+
+#[tauri::command]
+pub async fn install_registry_skill(svc: Svc<'_>, input: RegistryInstall) -> AppResult<Skill> {
+    skill_registry::install(&svc.db, &svc.skill_registry, &input).await
+}
+
+#[tauri::command]
+pub async fn update_registry_skill(
+    svc: Svc<'_>,
+    skill_id: String,
+    digest: String,
+) -> AppResult<Skill> {
+    skill_registry::update(&svc.db, &svc.skill_registry, &skill_id, &digest).await
 }
 
 // ---- environment ---------------------------------------------------------

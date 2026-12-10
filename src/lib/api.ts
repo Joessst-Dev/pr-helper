@@ -12,6 +12,9 @@ import type { PrComments } from "./bindings/PrComments";
 import type { PrDetail } from "./bindings/PrDetail";
 import type { PrFilter } from "./bindings/PrFilter";
 import type { PrListItem } from "./bindings/PrListItem";
+import type { RegistryHit } from "./bindings/RegistryHit";
+import type { RegistryInstall } from "./bindings/RegistryInstall";
+import type { RegistryPreview } from "./bindings/RegistryPreview";
 import type { RepoSettingsEntry } from "./bindings/RepoSettingsEntry";
 import type { Review } from "./bindings/Review";
 import type { ReviewDetail } from "./bindings/ReviewDetail";
@@ -92,6 +95,13 @@ export const api = {
   listSkills: (serverId: string) => invoke<Skill[]>("list_skills", { serverId }),
   saveSkill: (id: string | null, input: SkillInput) => invoke<Skill>("save_skill", { id, input }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
+  searchRegistrySkills: (query: string) => invoke<RegistryHit[]>("search_registry_skills", { query }),
+  previewRegistrySkill: (source: string, slug: string) =>
+    invoke<RegistryPreview>("preview_registry_skill", { source, slug }),
+  previewRegistryUpdate: (skillId: string) => invoke<RegistryPreview>("preview_registry_update", { skillId }),
+  installRegistrySkill: (input: RegistryInstall) => invoke<Skill>("install_registry_skill", { input }),
+  updateRegistrySkill: (skillId: string, digest: string) =>
+    invoke<Skill>("update_registry_skill", { skillId, digest }),
 
   checkEnvironment: () => invoke<EnvironmentStatus>("check_environment"),
 };

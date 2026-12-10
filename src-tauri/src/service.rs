@@ -21,6 +21,7 @@ use crate::review::queue::ReviewQueue;
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::secrets::SecretStore;
 use crate::settings::{EffectiveSettings, SettingsOverrides, resolve};
+use crate::skill_registry::SkillRegistry;
 use crate::tickets::jira::{JiraAuth, JiraClient, parse_extra_fields};
 use crate::tickets::{self, Ticket, is_valid_key, mcp, render};
 use tokio_util::sync::CancellationToken;
@@ -102,6 +103,8 @@ pub struct Service {
     pub cache: Arc<RepoCache>,
     pub sink: Arc<dyn UiSink>,
     pub queue: ReviewQueue,
+    /// Kept so that searches, previews and installs reuse connections.
+    pub skill_registry: SkillRegistry,
     provider_factory: Box<ProviderFactory>,
     logs: Mutex<HashMap<String, VecDeque<ProgressEvent>>>,
     /// Running ticket loads of the PR view, so the UI can cancel them.
@@ -178,6 +181,7 @@ impl Service {
                 env::login_path().to_string(),
             )),
             queue: ReviewQueue::new(config.max_concurrent_reviews.max(1) as usize),
+            skill_registry: SkillRegistry::default(),
             db,
             secrets,
             sink,

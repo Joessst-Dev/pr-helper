@@ -2,9 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::db::models::Skill;
+use crate::db::Db;
+use crate::db::models::{Skill, SkillFile, SkillInput};
 use crate::error::{AppError, AppResult};
 use crate::review::prompt::SkillInfo;
+use crate::skill_registry::{
+    MAX_DESCRIPTION_CHARS, SKILL_MD, is_safe_path, sanitize_line, split_frontmatter,
+};
 
 pub const PLUGIN_NAME: &str = "pr-helper-review-skills";
 
@@ -102,6 +106,66 @@ pub fn validate_skill_dir(path: &Path) -> AppResult<()> {
     }
 }
 
+/// Checks and stores a skill edited in the UI. For a skills.sh skill only the name,
+/// description, repository and enabled flag can change; whether it is one comes from the
+/// stored row, never from the input.
+pub fn save_skill(db: &Db, id: Option<&str>, mut input: SkillInput) -> AppResult<Skill> {
+    if input.name.trim().is_empty() {
+        return Err(AppError::invalid("skill name is required"));
+    }
+    let installed = match id {
+        Some(id) => db.get_skill(id)?.registry.is_some(),
+        None => false,
+    };
+    if installed {
+        input.path = None;
+        input.content = None;
+    } else {
+        match (&input.path, &input.content) {
+            (Some(p), _) if !p.trim().is_empty() => validate_skill_dir(Path::new(p.trim()))?,
+            (_, Some(c)) if !c.trim().is_empty() => {}
+            _ => {
+                return Err(AppError::invalid(
+                    "choose a skill folder or write the skill content",
+                ));
+            }
+        }
+    }
+    db.upsert_skill(id, &input)
+}
+
+/// Writes a skills.sh skill. Its frontmatter is replaced by one holding only the name and
+/// description: anything else could grant tools or run hooks (hooks do run during reviews).
+async fn write_installed(
+    files: &[SkillFile],
+    name: &str,
+    description: &str,
+    target: &Path,
+) -> AppResult<()> {
+    if !files.iter().any(|f| f.path == SKILL_MD) {
+        return Err(AppError::invalid(format!(
+            "the installed skill {name} has no SKILL.md"
+        )));
+    }
+    for file in files.iter().filter(|f| is_safe_path(&f.path)) {
+        let dest = target.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        if file.path == SKILL_MD {
+            let text = format!(
+                "---\nname: {name}\ndescription: {}\n---\n\n{}",
+                serde_json::to_string(description)?,
+                split_frontmatter(&file.content).1
+            );
+            tokio::fs::write(dest, text).await?;
+        } else {
+            tokio::fs::write(dest, &file.content).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes the plugin and returns its directory plus what to tell the reviewer about each skill.
 pub async fn build_plugin(
     skills: &[Skill],
@@ -131,7 +195,17 @@ pub async fn build_plugin(
             name.push_str("-x");
         }
         let target = skills_dir.join(&name);
+        let mut description = if skill.description.trim().is_empty() {
+            skill.name.clone()
+        } else {
+            skill.description.trim().to_string()
+        };
         match (&skill.path, &skill.content) {
+            _ if skill.registry.is_some() => {
+                // Third-party text, so it stays on one short line even after a user edit.
+                description = sanitize_line(&description, MAX_DESCRIPTION_CHARS);
+                write_installed(&skill.files, &name, &description, &target).await?;
+            }
             (Some(path), _) => {
                 let src = Path::new(path);
                 validate_skill_dir(src)?;
@@ -152,11 +226,7 @@ pub async fn build_plugin(
         }
         infos.push(SkillInfo {
             name: format!("{PLUGIN_NAME}:{name}"),
-            description: if skill.description.trim().is_empty() {
-                skill.name.clone()
-            } else {
-                skill.description.trim().to_string()
-            },
+            description,
         });
     }
     Ok(Some((dest.to_path_buf(), infos)))
@@ -165,6 +235,7 @@ pub async fn build_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::models::{ProviderKind, RegistryRef, ServerInput};
 
     fn skill(name: &str, path: Option<String>, content: Option<&str>) -> Skill {
         Skill {
@@ -175,6 +246,8 @@ mod tests {
             description: "desc".into(),
             path,
             content: content.map(Into::into),
+            registry: None,
+            files: Vec::new(),
             enabled: true,
             created_at: String::new(),
         }
@@ -223,6 +296,102 @@ mod tests {
         assert_eq!(infos[2].name, format!("{PLUGIN_NAME}:api-rules-x"));
         assert_eq!(infos[0].name, format!("{PLUGIN_NAME}:api-rules"));
         assert_eq!(infos.len(), 3);
+    }
+
+    fn installed(name: &str, skill_md: &str) -> Skill {
+        Skill {
+            registry: Some(RegistryRef {
+                source: "acme/skills".into(),
+                slug: name.into(),
+                digest: "d".into(),
+            }),
+            files: vec![
+                SkillFile {
+                    path: "SKILL.md".into(),
+                    content: skill_md.into(),
+                },
+                SkillFile {
+                    path: "refs/a.md".into(),
+                    content: "ref".into(),
+                },
+                SkillFile {
+                    path: "../escape.md".into(),
+                    content: "x".into(),
+                },
+            ],
+            ..skill(name, None, None)
+        }
+    }
+
+    #[tokio::test]
+    async fn installed_skills_keep_only_name_and_description() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut skill = installed(
+            "Review",
+            "\u{FEFF}\n---\r\nname: other\r\nallowed-tools: Bash\r\nhooks:\r\n  Stop: []\r\n---\r\nbody\n",
+        );
+        skill.description = "Use it ---\nhooks: x".into();
+        let (dir, infos) = build_plugin(&[skill], &tmp.path().join("plugin"))
+            .await
+            .unwrap()
+            .unwrap();
+        let md = std::fs::read_to_string(dir.join("skills/review/SKILL.md")).unwrap();
+        assert_eq!(
+            md,
+            "---\nname: review\ndescription: \"Use it - hooks: x\"\n---\n\nbody\n"
+        );
+        assert_eq!(infos[0].description, "Use it - hooks: x");
+        assert!(dir.join("skills/review/refs/a.md").is_file());
+        assert!(!dir.join("skills/escape.md").exists());
+    }
+
+    #[test]
+    fn saving_an_installed_skill_changes_only_its_details() {
+        let db = Db::open_in_memory().unwrap();
+        let server = db
+            .insert_server(&ServerInput {
+                kind: ProviderKind::Github,
+                name: "gh".into(),
+                base_url: "https://github.com".into(),
+                token: None,
+                pr_scope: None,
+            })
+            .unwrap();
+        let source = installed("review", "body");
+        let stored = db
+            .insert_registry_skill(
+                &server.id,
+                None,
+                "review",
+                "d",
+                source.registry.as_ref().unwrap(),
+                &source.files,
+            )
+            .unwrap();
+        // What the enable checkbox sends: no folder and no content.
+        let input = SkillInput {
+            server_id: server.id,
+            repo: Some("team/app".into()),
+            name: "renamed".into(),
+            description: "d".into(),
+            path: Some("/tmp".into()),
+            content: Some("injected".into()),
+            enabled: false,
+        };
+        let saved = save_skill(&db, Some(&stored.id), input.clone()).unwrap();
+        assert!(!saved.enabled);
+        assert_eq!(saved.name, "renamed");
+        assert_eq!((saved.path, saved.content), (None, None));
+        assert_eq!(saved.files, source.files);
+        assert_eq!(saved.registry, source.registry);
+
+        // A new skill still needs a folder or content.
+        let empty = SkillInput {
+            path: None,
+            content: None,
+            ..input
+        };
+        assert!(save_skill(&db, None, empty).is_err());
     }
 
     #[tokio::test]
