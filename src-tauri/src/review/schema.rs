@@ -90,6 +90,56 @@ pub fn comment_check_schema() -> serde_json::Value {
     })
 }
 
+/// One turn of the chat that helps write a skill.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawSkillChat {
+    #[serde(default)]
+    pub reply: String,
+    #[serde(default)]
+    pub proposal: Option<RawSkillProposal>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawSkillProposal {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+pub fn skill_chat_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reply", "proposal", "notes"],
+        "properties": {
+            "reply": {
+                "type": "string",
+                "description": "Your message to the person writing the skill: questions, or what you changed and why. Short."
+            },
+            "proposal": {
+                "type": ["object", "null"],
+                "description": "A new version of the whole skill, or null when you only ask or answer.",
+                "additionalProperties": false,
+                "required": ["name", "description", "content"],
+                "properties": {
+                    "name": { "type": "string", "description": "Short name of the skill." },
+                    "description": { "type": "string", "description": "One sentence: when the reviewer should use this skill." },
+                    "content": { "type": "string", "description": "The complete Markdown instructions, without frontmatter." }
+                }
+            },
+            "notes": {
+                "type": "string",
+                "description": "Facts you verified in the repository, with file paths, to remember for the next message. Empty without a repository."
+            }
+        }
+    })
+}
+
 pub fn review_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ProgressEvent } from "./bindings/ProgressEvent";
 import type { Review } from "./bindings/Review";
+import type { SkillChatFetching } from "./bindings/SkillChatFetching";
 
 /** Keeps the query cache in sync with backend events. Mount once at the app root. */
 export function useBackendEvents() {
@@ -40,4 +41,14 @@ export function useReviewProgress(reviewId: string | undefined, onEvent: (e: Pro
       off.then((f) => f());
     };
   }, [reviewId, onEvent]);
+}
+
+/** Tells when a skill chat turn starts or finishes fetching its repository. */
+export function useSkillChatFetching(onEvent: (e: SkillChatFetching) => void) {
+  useEffect(() => {
+    const off = listen<SkillChatFetching>("skill-chat-fetching", (e) => onEvent(e.payload));
+    return () => {
+      off.then((f) => f());
+    };
+  }, [onEvent]);
 }

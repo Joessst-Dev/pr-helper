@@ -18,6 +18,7 @@ use crate::error::{AppError, AppResult};
 use crate::git::repo_cache::RepoCache;
 use crate::providers::{GitProvider, make_provider};
 use crate::review::queue::ReviewQueue;
+use crate::review::skill_chat::{self, SkillChatInput, SkillChatReply};
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::secrets::SecretStore;
 use crate::settings::{EffectiveSettings, SettingsOverrides, resolve};
@@ -51,6 +52,16 @@ pub trait UiSink: Send + Sync {
     fn review_updated(&self, review: &Review);
     fn tracked_updated(&self);
     fn notify(&self, title: &str, body: &str);
+    fn skill_chat_fetching(&self, event: &SkillChatFetching);
+}
+
+/// A turn of the skill writing chat started or finished fetching its repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SkillChatFetching {
+    pub request_id: String,
+    pub fetching: bool,
 }
 
 /// Builds the provider client for a server and its token. Tests swap in a fake.
@@ -111,6 +122,8 @@ pub struct Service {
     ticket_loads: CancelRegistry,
     /// Running AI checks of user comments, so the UI can cancel them.
     comment_checks: CancelRegistry,
+    /// Running turns of the skill writing chat, so the UI can cancel them.
+    skill_chats: CancelRegistry,
 }
 
 /// At most this many cancels for requests that have not started are kept.
@@ -189,6 +202,7 @@ impl Service {
             logs: Mutex::new(HashMap::new()),
             ticket_loads: CancelRegistry::default(),
             comment_checks: CancelRegistry::default(),
+            skill_chats: CancelRegistry::default(),
         }))
     }
 
@@ -601,6 +615,29 @@ impl Service {
         Ok(self.comment_checks.cancel(request_id))
     }
 
+    /// Runs one turn of the skill writing chat; `cancel_skill_chat` stops it.
+    pub async fn skill_chat_turn(
+        &self,
+        input: &SkillChatInput,
+        request_id: &str,
+    ) -> AppResult<SkillChatReply> {
+        validate_request_id(request_id)?;
+        let (cancel, _guard) = self.skill_chats.start(request_id);
+        let on_fetch = |fetching| {
+            self.sink.skill_chat_fetching(&SkillChatFetching {
+                request_id: request_id.to_string(),
+                fetching,
+            });
+        };
+        skill_chat::turn(self, input, cancel, &on_fetch).await
+    }
+
+    /// Returns whether a turn with this id was running.
+    pub fn cancel_skill_chat(&self, request_id: &str) -> AppResult<bool> {
+        validate_request_id(request_id)?;
+        Ok(self.skill_chats.cancel(request_id))
+    }
+
     pub fn effective_settings(
         &self,
         server_id: &str,
@@ -673,6 +710,7 @@ pub mod testing {
     pub struct RecordingSink {
         pub notifications: Mutex<Vec<(String, String)>>,
         pub updates: Mutex<Vec<Review>>,
+        pub fetches: Mutex<Vec<SkillChatFetching>>,
     }
 
     impl UiSink for RecordingSink {
@@ -681,6 +719,9 @@ pub mod testing {
             self.updates.lock().unwrap().push(review.clone());
         }
         fn tracked_updated(&self) {}
+        fn skill_chat_fetching(&self, event: &SkillChatFetching) {
+            self.fetches.lock().unwrap().push(event.clone());
+        }
         fn notify(&self, title: &str, body: &str) {
             self.notifications
                 .lock()

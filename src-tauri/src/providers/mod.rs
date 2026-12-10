@@ -93,10 +93,22 @@ pub trait GitProvider: Send + Sync {
     async fn review_status(&self, pr: &PullRequest) -> AppResult<PrReviewInfo>;
     /// Everyone's comments on a PR, for display. The text is author-controlled.
     async fn list_comments(&self, project_id: &str, number: u64) -> AppResult<PrComments>;
+    /// Looks up a repository by its `owner/name` (or `group/sub/name`) path, in any case.
+    async fn find_repo(&self, repo: &str) -> AppResult<RepoLocation>;
     /// `Authorization` header for git over HTTPS.
     fn git_auth_header(&self) -> String;
     /// The ref the forge publishes a PR's head under, so forks can be fetched from the base repo.
     fn pr_fetch_ref(&self, number: u64) -> String;
+}
+
+/// A repository, from [`GitProvider::find_repo`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoLocation {
+    /// The path as the forge spells it, which is what [`PullRequest::repo`] holds.
+    pub path: String,
+    /// HTTPS clone URL. Taken from the forge, never built from the configured URL: the token
+    /// is sent to it.
+    pub clone_url: String,
 }
 
 /// Reviewers and approval of a PR, from [`GitProvider::review_status`].

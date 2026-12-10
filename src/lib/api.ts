@@ -28,6 +28,8 @@ import type { TicketSource } from "./bindings/TicketSource";
 import type { TicketSourceInput } from "./bindings/TicketSourceInput";
 import type { TrackedPr } from "./bindings/TrackedPr";
 import type { UserCommentInput } from "./bindings/UserCommentInput";
+import type { SkillChatInput } from "./bindings/SkillChatInput";
+import type { SkillChatReply } from "./bindings/SkillChatReply";
 
 /** Typed wrappers around the Tauri commands in `src-tauri/src/commands.rs`. */
 export const api = {
@@ -102,6 +104,10 @@ export const api = {
   installRegistrySkill: (input: RegistryInstall) => invoke<Skill>("install_registry_skill", { input }),
   updateRegistrySkill: (skillId: string, digest: string) =>
     invoke<Skill>("update_registry_skill", { skillId, digest }),
+
+  skillChatTurn: (input: SkillChatInput, requestId: string) =>
+    invoke<SkillChatReply>("skill_chat_turn", { input, requestId }),
+  cancelSkillChat: (requestId: string) => invoke<boolean>("cancel_skill_chat", { requestId }),
 
   checkEnvironment: () => invoke<EnvironmentStatus>("check_environment"),
 };

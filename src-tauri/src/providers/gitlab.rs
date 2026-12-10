@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{
-    GitProvider, PostResult, PrFilter, PrReviewInfo, ReviewEvent, ReviewSubmission,
+    GitProvider, PostResult, PrFilter, PrReviewInfo, RepoLocation, ReviewEvent, ReviewSubmission,
     basic_auth_header, check, fold_comment,
 };
 use futures_util::StreamExt as _;
@@ -526,6 +526,22 @@ impl GitProvider for GitLab {
         Ok(pr)
     }
 
+    async fn find_repo(&self, repo: &str) -> AppResult<RepoLocation> {
+        let project = self
+            .get_json(&format!("/projects/{}", urlencoding::encode(repo)))
+            .await?;
+        let (Some(path), Some(clone_url)) = (
+            project["path_with_namespace"].as_str(),
+            project["http_url_to_repo"].as_str(),
+        ) else {
+            return Err(AppError::invalid("unexpected project payload"));
+        };
+        Ok(RepoLocation {
+            path: path.to_string(),
+            clone_url: clone_url.to_string(),
+        })
+    }
+
     async fn post_review(&self, pr: &PullRequest, sub: &ReviewSubmission) -> AppResult<PostResult> {
         let mut result = PostResult::default();
         let mut folded_text = Vec::new();
@@ -813,6 +829,30 @@ mod tests {
         assert_eq!(
             res.posted[0].1.as_deref(),
             Some("https://gl/team/app/-/merge_requests/7#note_99")
+        );
+    }
+
+    #[tokio::test]
+    async fn finds_a_nested_project() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/Group%2Fsub%2Fapp"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "path_with_namespace": "group/sub/app",
+                "http_url_to_repo": "https://gl/group/sub/app.git",
+            })))
+            .mount(&mock)
+            .await;
+        let gl = GitLab::new(
+            &server(&mock.uri(), None),
+            "tok".into(),
+            None,
+            http_client(),
+        );
+        let found = gl.find_repo("Group/sub/app").await.unwrap();
+        assert_eq!(
+            (found.path.as_str(), found.clone_url.as_str()),
+            ("group/sub/app", "https://gl/group/sub/app.git")
         );
     }
 

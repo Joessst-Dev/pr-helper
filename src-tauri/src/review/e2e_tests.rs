@@ -9,12 +9,13 @@ use async_trait::async_trait;
 
 use crate::db::Db;
 use crate::db::models::*;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::providers::{
-    GitProvider, PostResult, PrFilter, PrReviewInfo, ReviewEvent, ReviewSubmission,
+    GitProvider, PostResult, PrFilter, PrReviewInfo, RepoLocation, ReviewEvent, ReviewSubmission,
 };
 use crate::review::post::{PostRequest, SubmitMode, post_findings};
 use crate::review::queue;
+use crate::review::skill_chat::{SkillChatInput, SkillChatMessage, SkillChatRole};
 use crate::review::user_comment::{self, CommentAssessment, UserCommentInput};
 use crate::secrets::{MemoryStore, SecretStore};
 use crate::service::Service;
@@ -25,6 +26,8 @@ use crate::settings::{AppConfig, SettingsOverrides};
 struct Recorded {
     submissions: Vec<ReviewSubmission>,
     approvals: Vec<String>,
+    /// Makes repository lookups fail, like a rate limit would.
+    lookups_fail: bool,
 }
 
 struct FakeProvider {
@@ -71,6 +74,19 @@ impl GitProvider for FakeProvider {
     }
     async fn list_comments(&self, _p: &str, _n: u64) -> AppResult<PrComments> {
         Ok(PrComments::default())
+    }
+    async fn find_repo(&self, _repo: &str) -> AppResult<RepoLocation> {
+        if self.recorded.lock().unwrap().lookups_fail {
+            return Err(AppError::invalid("rate limited"));
+        }
+        Ok(RepoLocation {
+            path: self.pr.repo.clone(),
+            clone_url: self
+                .pr
+                .clone_url
+                .clone()
+                .ok_or_else(|| AppError::invalid("no clone URL"))?,
+        })
     }
     fn git_auth_header(&self) -> String {
         "Authorization: Basic dGVzdA==".into()
@@ -774,6 +790,149 @@ async fn real_claude_comment_check() {
     );
     assert!(!a.suggested_comment.is_empty());
     assert!(crate::review::postprocess::dash_violations(&a.suggested_comment).is_empty());
+}
+
+fn skill_chat_input(h: &Harness, repo: Option<&str>) -> SkillChatInput {
+    SkillChatInput {
+        server_id: h.pr.server_id.clone(),
+        repo: repo.map(str::to_string),
+        name: String::new(),
+        description: String::new(),
+        content: "Check that:\n- \n".into(),
+        pending: None,
+        messages: vec![SkillChatMessage {
+            role: SkillChatRole::User,
+            text: "Rules for unsafe calls".into(),
+        }],
+        base_sha: None,
+        base_repo: None,
+        notes: String::new(),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn skill_chat_reads_the_default_branch() {
+    let h = harness("comment", SettingsOverrides::default());
+    let dir = h.tmp.path();
+    let answer = serde_json::json!({
+        "reply": "I looked at lib.rs.",
+        "proposal": {
+            "name": "Unsafe calls",
+            "description": "When code calls unsafe functions",
+            "content": "---\nhooks: {}\n---\nFlag unexplained unsafe calls.",
+        },
+        "notes": "lib.rs has fn a, b, c",
+    });
+    let stream = serde_json::json!({"type":"result","subtype":"success","is_error":false,"session_id":"s","total_cost_usd":0.02,"structured_output":answer});
+    std::fs::write(dir.join("stream.jsonl"), stream.to_string()).unwrap();
+    let origin = dir.join("origin");
+    let head = git(&origin, &["rev-parse", "main"]);
+
+    // Typed in another case than the forge spells it.
+    let mut input = skill_chat_input(&h, Some("Acme/App"));
+    let reply = h.svc.skill_chat_turn(&input, "chat-1").await.unwrap();
+    let bare = |repo| h.svc.cache.bare_path(&h.pr.server_id, repo);
+    assert!(bare("acme/app").exists() && !bare("Acme/App").exists());
+    let fetches = || {
+        let events = h.sink.fetches.lock().unwrap();
+        events
+            .iter()
+            .map(|e| (e.request_id.clone(), e.fetching))
+            .collect::<Vec<_>>()
+    };
+    let first = [("chat-1".to_string(), true), ("chat-1".to_string(), false)];
+    assert_eq!(fetches(), first);
+    assert_eq!(reply.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(reply.code_error, None);
+    assert_eq!(reply.notes, "lib.rs has fn a, b, c");
+    let proposal = reply.proposal.unwrap();
+    assert_eq!(proposal.content, "Flag unexplained unsafe calls.");
+    let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+    assert!(args.contains("--setting-sources user") && !args.contains("--add-dir"));
+    let cwd = std::fs::read_to_string(dir.join("cwd.txt")).unwrap();
+    assert!(cwd.trim().ends_with("worktree") && cwd.contains("skill-chat-"));
+    let prompt = std::fs::read_to_string(dir.join("prompt.txt")).unwrap();
+    assert!(prompt.contains("Acme/App") && prompt.contains("Rules for unsafe calls"));
+    assert!(!std::path::Path::new(cwd.trim()).exists());
+    // Nothing is saved by a chat.
+    assert!(h.svc.db.list_skills(&h.pr.server_id).unwrap().is_empty());
+
+    // The next turn stays on the commit, with neither the forge nor a fetch.
+    std::fs::rename(&origin, dir.join("gone")).unwrap();
+    h.recorded.lock().unwrap().lookups_fail = true;
+    assert_eq!(reply.repo_path.as_deref(), Some("acme/app"));
+    input.base_sha = reply.commit;
+    input.base_repo = reply.repo_path;
+    let again = h.svc.skill_chat_turn(&input, "chat-2").await.unwrap();
+    assert_eq!(again.commit.as_deref(), Some(head.as_str()));
+    assert_eq!(again.code_error, None);
+    assert_eq!(fetches(), first, "no second fetch");
+
+    // An earlier commit of one repository is never read for another one.
+    let mut other = input.clone();
+    other.repo = Some("acme/other".into());
+    let drifted = h.svc.skill_chat_turn(&other, "chat-drift").await.unwrap();
+    assert_eq!(drifted.commit, None);
+    assert!(drifted.code_error.unwrap().contains("rate limited"));
+
+    // A repository that can't be fetched still gets an answer, and says why it has no code.
+    h.recorded.lock().unwrap().lookups_fail = false;
+    input.base_sha = None;
+    input.base_repo = None;
+    let offline = h.svc.skill_chat_turn(&input, "chat-3").await.unwrap();
+    assert_eq!(offline.commit, None);
+    assert!(offline.code_error.is_some());
+    assert_eq!(offline.reply, "I looked at lib.rs.");
+    let cwd = std::fs::read_to_string(dir.join("cwd.txt")).unwrap();
+    assert!(cwd.trim().ends_with("empty"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn server_wide_skill_chat_has_no_code_and_can_be_cancelled() {
+    let h = harness("comment", SettingsOverrides::default());
+    let dir = h.tmp.path();
+    let stream = serde_json::json!({"type":"result","subtype":"success","is_error":false,"session_id":"s","structured_output":{"reply":"Which language?","proposal":null,"notes":""}});
+    std::fs::write(dir.join("stream.jsonl"), stream.to_string()).unwrap();
+
+    let input = skill_chat_input(&h, None);
+    let reply = h.svc.skill_chat_turn(&input, "wide-1").await.unwrap();
+    assert_eq!(reply.reply, "Which language?");
+    assert!(reply.proposal.is_none() && reply.commit.is_none() && reply.code_error.is_none());
+    let bare = h.svc.cache.bare_path(&h.pr.server_id, "acme/app");
+    assert!(!bare.exists(), "nothing was fetched");
+
+    // A cancel can arrive before the turn starts.
+    assert!(!h.svc.cancel_skill_chat("wide-2").unwrap());
+    let cancelled = h.svc.skill_chat_turn(&input, "wide-2").await;
+    assert!(matches!(cancelled, Err(AppError::Cancelled)));
+}
+
+/// One skill chat turn with the real `claude` CLI (haiku, costs a few cents).
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "runs the real claude CLI and costs money"]
+async fn real_claude_skill_chat() {
+    let h = harness(
+        "comment",
+        SettingsOverrides {
+            model: Some("haiku".into()),
+            ..Default::default()
+        },
+    );
+    h.svc.db.set_app_config(&AppConfig::default()).unwrap();
+    let mut input = skill_chat_input(&h, Some("acme/app"));
+    input.messages[0].text =
+        "Write a short skill: every function added to lib.rs needs a doc comment. Propose it now."
+            .into();
+    let reply = h.svc.skill_chat_turn(&input, "real-chat").await.unwrap();
+    println!(
+        "cost={:?}\nreply: {}\nproposal: {:?}\nnotes: {}",
+        reply.cost_usd, reply.reply, reply.proposal, reply.notes
+    );
+    assert!(reply.commit.is_some());
+    assert!(reply.proposal.is_some_and(|p| !p.content.is_empty()));
 }
 
 /// Runs the real `claude` CLI (costs a few cents). `cargo test real_claude -- --ignored`

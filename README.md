@@ -19,6 +19,7 @@ A macOS menu bar app that reviews pull requests on GitHub, GitHub Enterprise, Gi
   - An approve verdict with a medium-or-higher finding is downgraded.
 - **Settings per server and per repository**, overriding the global defaults: comment language, skip nits, auto re-review on new commits, auto-approve on an approve verdict, model, effort, budget, and ticket source.
 - **Custom review skills.** Point at a folder with a `SKILL.md`, write one in the app, or search [skills.sh](https://skills.sh) and install one after reading it. Installed skills are fixed copies that only change when you accept an update.
+- **Write skills with AI.** Chat about a skill while you write it. For a repository skill the AI reads the default branch, read-only. It shows each proposal as a diff, and nothing changes or is saved until you say so.
 - **Watching.** Reviewed PRs are polled for new commits. You get a notification, and optionally an incremental re-review. Auto-approval is skipped when the PR text tries to steer the reviewer.
 
 ## How it works

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{
-    GitProvider, PostResult, PrFilter, PrReviewInfo, ReviewEvent, ReviewSubmission,
+    GitProvider, PostResult, PrFilter, PrReviewInfo, RepoLocation, ReviewEvent, ReviewSubmission,
     basic_auth_header, check, fold_comment,
 };
 use crate::db::models::{
@@ -484,6 +484,23 @@ query($q: String!, $cursor: String) {
         self.map_rest_pr(&v, &me)
     }
 
+    async fn find_repo(&self, repo: &str) -> AppResult<RepoLocation> {
+        let (owner, name) = Self::split_project(repo)?;
+        let resp = self
+            .req(reqwest::Method::GET, &format!("/repos/{owner}/{name}"))
+            .send()
+            .await?;
+        let v: Value = check(NAME, resp).await?.json().await?;
+        let (Some(path), Some(clone_url)) = (v["full_name"].as_str(), v["clone_url"].as_str())
+        else {
+            return Err(AppError::invalid("unexpected repository payload"));
+        };
+        Ok(RepoLocation {
+            path: path.to_string(),
+            clone_url: clone_url.to_string(),
+        })
+    }
+
     async fn post_review(&self, pr: &PullRequest, sub: &ReviewSubmission) -> AppResult<PostResult> {
         let event = match sub.event {
             ReviewEvent::Comment => "COMMENT",
@@ -621,6 +638,32 @@ mod tests {
             settings: SettingsOverrides::default(),
             created_at: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn finds_a_repository_by_any_spelling() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v3/repos/X/Y"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({ "full_name": "x/y", "clone_url": "https://gh/x/y.git" }),
+                ),
+            )
+            .mount(&mock)
+            .await;
+        let gh = GitHub::new(
+            &server(&format!("{}/api/v3", mock.uri()), None),
+            "tok".into(),
+            None,
+            http_client(),
+        );
+        let found = gh.find_repo("X/Y").await.unwrap();
+        assert_eq!(
+            (found.path.as_str(), found.clone_url.as_str()),
+            ("x/y", "https://gh/x/y.git")
+        );
+        assert!(gh.find_repo("x/missing").await.is_err());
     }
 
     #[test]

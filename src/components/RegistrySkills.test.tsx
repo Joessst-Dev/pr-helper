@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   updateRegistrySkill: vi.fn(),
 }));
 vi.mock("../lib/api", () => ({ api, errorMessage: (e: unknown) => String(e) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 const preview: RegistryPreview = {

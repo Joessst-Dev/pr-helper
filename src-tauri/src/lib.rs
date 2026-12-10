@@ -21,7 +21,7 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 use db::models::Review;
-use service::{ProgressEvent, Service, UiSink};
+use service::{ProgressEvent, Service, SkillChatFetching, UiSink};
 
 const TRAY_ID: &str = "main";
 
@@ -41,6 +41,10 @@ impl UiSink for TauriSink {
     fn tracked_updated(&self) {
         let _ = self.app.emit("tracked-updated", ());
         update_tray(&self.app);
+    }
+
+    fn skill_chat_fetching(&self, event: &SkillChatFetching) {
+        let _ = self.app.emit("skill-chat-fetching", event);
     }
 
     fn notify(&self, title: &str, body: &str) {
@@ -231,6 +235,8 @@ pub fn run() {
             commands::delete_user_comment,
             commands::check_user_comment,
             commands::cancel_comment_check,
+            commands::skill_chat_turn,
+            commands::cancel_skill_chat,
             commands::post_findings,
             commands::resume_command,
             commands::list_tracked,
