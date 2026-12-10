@@ -246,36 +246,57 @@ fn compare(installed: &[SkillFile], latest: &[SkillFile]) -> Vec<RegistryPreview
     files
 }
 
-/// The current version of a skill, compared with the installed skill `skill_id` if given.
+fn to_preview(snapshot: Snapshot, files: Vec<RegistryPreviewFile>) -> RegistryPreview {
+    RegistryPreview {
+        name: snapshot.name,
+        description: snapshot.description,
+        digest: snapshot.digest,
+        files,
+        skipped: snapshot.skipped,
+        warnings: snapshot.warnings,
+    }
+}
+
+/// The current version of a skill.
 pub async fn preview(
-    db: &Db,
     registry: &SkillRegistry,
     source: &str,
     slug: &str,
-    skill_id: Option<&str>,
 ) -> AppResult<RegistryPreview> {
-    let installed = skill_id.map(|id| db.get_skill(id)).transpose()?;
     let latest = registry.fetch(source, slug).await?;
-    let files = match installed {
-        Some(skill) => compare(&skill.files, &latest.files),
-        None => latest
-            .files
-            .into_iter()
-            .map(|f| RegistryPreviewFile {
-                path: f.path,
-                content: f.content,
-                change: None,
-            })
-            .collect(),
+    let files = latest
+        .files
+        .iter()
+        .map(|f| RegistryPreviewFile {
+            path: f.path.clone(),
+            content: f.content.clone(),
+            change: None,
+        })
+        .collect();
+    Ok(to_preview(latest, files))
+}
+
+/// Where an installed skill came from, and its stored files.
+fn installed_copy(db: &Db, skill_id: &str) -> AppResult<(RegistryRef, Vec<SkillFile>)> {
+    let skill = db.get_skill(skill_id)?;
+    let Some(origin) = skill.registry else {
+        return Err(AppError::invalid(
+            "this skill was not installed from skills.sh",
+        ));
     };
-    Ok(RegistryPreview {
-        name: latest.name,
-        description: latest.description,
-        digest: latest.digest,
-        files,
-        skipped: latest.skipped,
-        warnings: latest.warnings,
-    })
+    Ok((origin, skill.files))
+}
+
+/// The current version of an installed skill, compared with the stored copy.
+pub async fn preview_update(
+    db: &Db,
+    registry: &SkillRegistry,
+    skill_id: &str,
+) -> AppResult<RegistryPreview> {
+    let (origin, installed) = installed_copy(db, skill_id)?;
+    let latest = registry.fetch(&origin.source, &origin.slug).await?;
+    let files = compare(&installed, &latest.files);
+    Ok(to_preview(latest, files))
 }
 
 /// Downloads again and refuses anything but the previewed version.
@@ -325,11 +346,7 @@ pub async fn update(
     skill_id: &str,
     digest: &str,
 ) -> AppResult<Skill> {
-    let Some(mut origin) = db.get_skill(skill_id)?.registry else {
-        return Err(AppError::invalid(
-            "this skill was not installed from skills.sh",
-        ));
-    };
+    let (mut origin, _) = installed_copy(db, skill_id)?;
     let snapshot = fetch_previewed(registry, &origin.source, &origin.slug, digest).await?;
     origin.digest = snapshot.digest;
     db.replace_registry_snapshot(skill_id, &origin, &snapshot.files)
@@ -462,9 +479,7 @@ mod tests {
         let (db, server_id) = db_with_server();
         let v1 = [("SKILL.md", "one"), ("old.md", "old")];
         serve(&server, &v1).await;
-        let seen = preview(&db, &registry, "acme/skills", "review", None)
-            .await
-            .unwrap();
+        let seen = preview(&registry, "acme/skills", "review").await.unwrap();
         assert!(seen.files.iter().all(|f| f.change.is_none()));
 
         // The skill changes between preview and install.
@@ -485,9 +500,7 @@ mod tests {
         assert_eq!(skill.files.len(), 2);
 
         serve(&server, &[("SKILL.md", "two"), ("new.md", "new")]).await;
-        let next = preview(&db, &registry, "acme/skills", "review", Some(&skill.id))
-            .await
-            .unwrap();
+        let next = preview_update(&db, &registry, &skill.id).await.unwrap();
         let changes: Vec<_> = next
             .files
             .iter()
@@ -523,9 +536,7 @@ mod tests {
         let registry = SkillRegistry::new(server.uri());
         let (db, server_id) = db_with_server();
         serve(&server, &[("SKILL.md", "one")]).await;
-        let seen = preview(&db, &registry, "acme/skills", "review", None)
-            .await
-            .unwrap();
+        let seen = preview(&registry, "acme/skills", "review").await.unwrap();
         let skill = install(&db, &registry, &request(&server_id, &seen.digest))
             .await
             .unwrap();

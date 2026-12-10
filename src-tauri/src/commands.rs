@@ -21,7 +21,7 @@ use crate::review::skills;
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::service::{ProgressEvent, Service, TicketLoad, TicketPlan};
 use crate::settings::{AppConfig, EffectiveSettings, SettingsOverrides};
-use crate::skill_registry::{self, RegistryHit, RegistryInstall, RegistryPreview, SkillRegistry};
+use crate::skill_registry::{self, RegistryHit, RegistryInstall, RegistryPreview};
 
 type Svc<'a> = State<'a, Arc<Service>>;
 
@@ -525,8 +525,8 @@ pub fn delete_skill(svc: Svc<'_>, id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn search_registry_skills(query: String) -> AppResult<Vec<RegistryHit>> {
-    SkillRegistry::default().search(&query).await
+pub async fn search_registry_skills(svc: Svc<'_>, query: String) -> AppResult<Vec<RegistryHit>> {
+    svc.skill_registry.search(&query).await
 }
 
 #[tauri::command]
@@ -534,15 +534,18 @@ pub async fn preview_registry_skill(
     svc: Svc<'_>,
     source: String,
     slug: String,
-    skill_id: Option<String>,
 ) -> AppResult<RegistryPreview> {
-    let registry = SkillRegistry::default();
-    skill_registry::preview(&svc.db, &registry, &source, &slug, skill_id.as_deref()).await
+    skill_registry::preview(&svc.skill_registry, &source, &slug).await
+}
+
+#[tauri::command]
+pub async fn preview_registry_update(svc: Svc<'_>, skill_id: String) -> AppResult<RegistryPreview> {
+    skill_registry::preview_update(&svc.db, &svc.skill_registry, &skill_id).await
 }
 
 #[tauri::command]
 pub async fn install_registry_skill(svc: Svc<'_>, input: RegistryInstall) -> AppResult<Skill> {
-    skill_registry::install(&svc.db, &SkillRegistry::default(), &input).await
+    skill_registry::install(&svc.db, &svc.skill_registry, &input).await
 }
 
 #[tauri::command]
@@ -551,7 +554,7 @@ pub async fn update_registry_skill(
     skill_id: String,
     digest: String,
 ) -> AppResult<Skill> {
-    skill_registry::update(&svc.db, &SkillRegistry::default(), &skill_id, &digest).await
+    skill_registry::update(&svc.db, &svc.skill_registry, &skill_id, &digest).await
 }
 
 // ---- environment ---------------------------------------------------------

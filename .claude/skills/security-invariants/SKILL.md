@@ -30,7 +30,7 @@ The worktree contains PR author-controlled files. `RunRequest::args()` in `revie
 - `--setting-sources user`. Without it, a PR's `.claude/settings.json` hooks execute on the user's machine. This was verified experimentally.
 - `--strict-mcp-config`, so the PR can't add MCP servers.
 - `--tools Read Grep Glob Skill`, with `--allowed-tools Skill` only. An allow rule for `Read`, `Grep` or `Glob` lets the reviewer read any file on the machine (verified); without one the CLI permits the working directory and the `--add-dir` directories (context and plugin dir), with symlinks resolved. `real_claude_reviewer_reads_only_its_own_folders` checks this. The user's own allow rules and `additionalDirectories` still apply, because of `--setting-sources user`. There is no Bash, no Edit/Write and no web access. The reviewer gets the diff, commits and description as files in a context dir passed via `--add-dir` instead of running git.
-- `--settings '{"disableSkillShellExecution":true}'`. A skill's inline `` !`cmd` `` becomes a placeholder. Without Bash the CLI (2.1.341) refuses those commands anyway, but then the whole skill fails to load.
+- `--settings '{"disableSkillShellExecution":true}'`. A skill's inline shell commands (an exclamation mark right before a backtick-quoted command) become a placeholder. Never write that syntax out in a skill, this one included: loading it would try to run it. Without Bash the CLI (2.1.341) refuses those commands anyway, but then the whole skill fails to load.
 - The prompt via stdin, and `env_remove("CLAUDECODE")`.
 
 `args_lock_down_the_session` and the e2e test `full_review_and_post_flow` assert these flags. Extend them if you add flags. Never add `--dangerously-skip-permissions` or Bash.

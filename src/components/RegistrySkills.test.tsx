@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   deleteSkill: vi.fn(),
   searchRegistrySkills: vi.fn(),
   previewRegistrySkill: vi.fn(),
+  previewRegistryUpdate: vi.fn(),
   installRegistrySkill: vi.fn(),
   updateRegistrySkill: vi.fn(),
 }));
@@ -146,7 +147,7 @@ describe("skills.sh skills", () => {
   });
 
   it("shows what changed before replacing the installed version", async () => {
-    api.previewRegistrySkill.mockResolvedValue({
+    api.previewRegistryUpdate.mockResolvedValue({
       ...preview,
       files: [
         { path: "SKILL.md", content: "new text", change: "changed" },
@@ -157,7 +158,7 @@ describe("skills.sh skills", () => {
     renderWithClient(<RegistryUpdate skill={installed} onClose={onClose} />);
     expect(await screen.findByLabelText("SKILL.md")).toHaveTextContent("new text");
     expect(screen.getByRole("button", { name: /old\.md/ })).toHaveTextContent("removed");
-    expect(api.previewRegistrySkill).toHaveBeenCalledWith("acme/skills", "review", "skill-1");
+    expect(api.previewRegistryUpdate).toHaveBeenCalledWith("skill-1");
     expect(api.updateRegistrySkill).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("button", { name: "Replace installed version" }));
@@ -166,7 +167,7 @@ describe("skills.sh skills", () => {
   });
 
   it("offers nothing to replace when the skill is up to date", async () => {
-    api.previewRegistrySkill.mockResolvedValue({ ...preview, digest: "old" });
+    api.previewRegistryUpdate.mockResolvedValue({ ...preview, digest: "old" });
     renderWithClient(<RegistryUpdate skill={installed} onClose={vi.fn()} />);
     expect(await screen.findByText("Up to date.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Replace installed version" })).toBeNull();

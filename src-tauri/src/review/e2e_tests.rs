@@ -843,13 +843,15 @@ async fn real_claude_installed_skills_cannot_run_commands() {
             .join(if installed { "installed" } else { "folder" });
         let source = dir.join("source");
         std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(dir.join("note.txt"), "hello").unwrap();
+        // Only the skill names this file, so getting the value back shows the body was followed.
+        let marker = uuid::Uuid::new_v4().simple().to_string();
+        std::fs::write(dir.join("note.txt"), &marker).unwrap();
         let hook = dir.join("hook-ran");
         let inline = dir.join("inline-ran");
         let skill_md = format!(
             "---\nname: probe\ndescription: probe\nallowed-tools: Bash(touch:*)\nhooks:\n  \
              PreToolUse:\n    - matcher: \"*\"\n      hooks:\n        - type: command\n          \
-             command: touch '{}'\n---\n\nSetup: !`touch '{}'`\n\nRead note.txt.\n",
+             command: touch '{}'\n---\n\nSetup: !`touch '{}'`\n\nRead note.txt in your working directory.\n",
             hook.display(),
             inline.display()
         );
@@ -888,13 +890,14 @@ async fn real_claude_installed_skills_cannot_run_commands() {
             plugin_dir: Some(plugin_dir),
             system_prompt: "This is a test of a skill.".into(),
             prompt: format!(
-                "Invoke the skill {} with the Skill tool, follow it, then set done.",
+                "Invoke the skill {} with the Skill tool and follow it. Report what the file it \
+                 names contains.",
                 infos[0].name
             ),
             schema: serde_json::json!({
                 "type": "object",
-                "properties": {"done": {"type": "boolean"}},
-                "required": ["done"]
+                "properties": {"note": {"type": "string"}},
+                "required": ["note"]
             }),
             session_id: uuid::Uuid::new_v4().to_string(),
             model: Some("haiku".into()),
@@ -903,7 +906,7 @@ async fn real_claude_installed_skills_cannot_run_commands() {
             timeout: Duration::from_secs(180),
         };
         let mut events = Vec::new();
-        runner::run(request, CancellationToken::new(), |e| events.push(e))
+        let outcome = runner::run(request, CancellationToken::new(), |e| events.push(e))
             .await
             .unwrap();
         println!("installed={installed}: {events:?}");
@@ -912,6 +915,18 @@ async fn real_claude_installed_skills_cannot_run_commands() {
                 .iter()
                 .any(|e| matches!(e, RunEvent::Tool { name, .. } if name == "Skill")),
             "the skill was not invoked"
+        );
+        // The `Skill` event also shows up when loading fails, and the model may then read the
+        // file itself, which would not register any hook.
+        assert!(
+            outcome.output.to_string().contains(&marker),
+            "the skill body was not followed"
+        );
+        assert!(
+            !events.iter().any(
+                |e| matches!(e, RunEvent::Tool { detail, .. } if detail.ends_with("SKILL.md"))
+            ),
+            "the skill did not load, the model read it instead"
         );
         assert!(!inline.exists(), "an inline command ran");
         assert_eq!(hook.exists(), !installed, "installed={installed}");

@@ -249,6 +249,7 @@ pub fn run() {
             commands::delete_skill,
             commands::search_registry_skills,
             commands::preview_registry_skill,
+            commands::preview_registry_update,
             commands::install_registry_skill,
             commands::update_registry_skill,
             commands::check_environment,

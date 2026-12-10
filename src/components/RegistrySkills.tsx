@@ -38,10 +38,10 @@ function SkillLink({ source, slug }: { source: string; slug: string }) {
 }
 
 /** One preview, fetched fresh each time it is opened. */
-function usePreview(source: string, slug: string, skillId: string | null) {
+function usePreview(key: string[], fetch: () => Promise<RegistryPreview>) {
   return useQuery({
-    queryKey: ["registry-preview", source, slug, skillId],
-    queryFn: () => api.previewRegistrySkill(source, slug, skillId),
+    queryKey: ["registry-preview", ...key],
+    queryFn: fetch,
     staleTime: Infinity,
     gcTime: 0,
     retry: false,
@@ -182,7 +182,7 @@ function HitPreview({
   onBack: () => void;
   onInstalled: () => void;
 }) {
-  const preview = usePreview(hit.source, hit.slug, null);
+  const preview = usePreview([hit.source, hit.slug], () => api.previewRegistrySkill(hit.source, hit.slug));
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
@@ -277,7 +277,7 @@ export function RegistrySearch({
 export function RegistryUpdate({ skill, onClose }: { skill: Skill; onClose: () => void }) {
   const qc = useQueryClient();
   const origin = skill.registry!;
-  const preview = usePreview(origin.source, origin.slug, skill.id);
+  const preview = usePreview([skill.id], () => api.previewRegistryUpdate(skill.id));
   const update = useMutation({
     mutationFn: (digest: string) => api.updateRegistrySkill(skill.id, digest),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["skills", skill.serverId] }),

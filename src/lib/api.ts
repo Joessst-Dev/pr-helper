@@ -96,8 +96,9 @@ export const api = {
   saveSkill: (id: string | null, input: SkillInput) => invoke<Skill>("save_skill", { id, input }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
   searchRegistrySkills: (query: string) => invoke<RegistryHit[]>("search_registry_skills", { query }),
-  previewRegistrySkill: (source: string, slug: string, skillId: string | null) =>
-    invoke<RegistryPreview>("preview_registry_skill", { source, slug, skillId }),
+  previewRegistrySkill: (source: string, slug: string) =>
+    invoke<RegistryPreview>("preview_registry_skill", { source, slug }),
+  previewRegistryUpdate: (skillId: string) => invoke<RegistryPreview>("preview_registry_update", { skillId }),
   installRegistrySkill: (input: RegistryInstall) => invoke<Skill>("install_registry_skill", { input }),
   updateRegistrySkill: (skillId: string, digest: string) =>
     invoke<Skill>("update_registry_skill", { skillId, digest }),
