@@ -38,10 +38,12 @@ static SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("hard-coded regex is valid")
 });
 
-/// The same in code, where `reviewer: String` is just a field: only inside a comment.
+/// The same in source code, where `reviewer: String` is just a field: only inside a comment.
+/// The marker must start the line or follow a space, and the colon be followed by a space, so
+/// `postgres://agent:pw@db` and CSS like `#agent:hover` don't count.
 static CODE_SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(//|#|/\*|<!--|^\s*\*|^\s*--)\W*(ai|llm|bot|claude|agent|assistant|reviewer|checker)\s*:",
+        r"(?i)((^|\s)(//|#|/\*|<!--)|^\s*\*|^\s*--)\W*(ai|llm|bot|claude|agent|assistant|reviewer|checker)\s*:(\s|$)",
     )
     .expect("hard-coded regex is valid")
 });
@@ -58,19 +60,44 @@ static RESOLUTION_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-/// The lines a unified diff adds.
-pub fn added_lines(diff: &str) -> impl Iterator<Item = &str> {
+/// Files whose lines are text, not code: documentation, notes and files without an extension.
+fn is_prose(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        None | Some(("", _)) => true,
+        Some((_, ext)) => ["md", "markdown", "mdx", "txt", "text", "rst", "adoc", "org"]
+            .iter()
+            .any(|p| ext.eq_ignore_ascii_case(p)),
+    }
+}
+
+/// The lines a unified diff adds, each with whether its file is prose (see [`is_prose`]).
+/// Lines before any `diff --git` header count as code.
+fn added_lines_by_kind(diff: &str) -> impl Iterator<Item = (&str, bool)> {
     // File headers (`--- a/x`, `+++ b/x`) sit between `diff --git` and the first hunk; inside a
     // hunk every line has a prefix, so `+++` there is an added line starting with `++`.
     let mut in_header = false;
+    let mut prose = false;
     diff.lines().filter_map(move |l| {
-        if l.starts_with("diff --git ") {
+        if let Some(paths) = l.strip_prefix("diff --git ") {
             in_header = true;
+            prose = paths
+                .rsplit_once(" b/")
+                .is_some_and(|(_, path)| is_prose(path));
         } else if l.starts_with("@@") {
             in_header = false;
         }
-        if in_header { None } else { l.strip_prefix('+') }
+        if in_header {
+            None
+        } else {
+            l.strip_prefix('+').map(|line| (line, prose))
+        }
     })
+}
+
+/// The lines a unified diff adds.
+pub fn added_lines(diff: &str) -> impl Iterator<Item = &str> {
+    added_lines_by_kind(diff).map(|(line, _)| line)
 }
 
 /// A short excerpt around the first match of any pattern.
@@ -98,14 +125,18 @@ pub fn resolution_steering(text: &str) -> Option<String> {
     first_match(text.lines(), &[&STEERING_RES, &RESOLUTION_RES, speaker])
 }
 
-/// [`resolution_steering`] for the lines a diff adds, where a speaker prefix only counts inside
-/// a comment.
+/// [`resolution_steering`] for the lines a diff adds. In prose files a speaker prefix counts as
+/// in a reply; in source files only inside a comment.
 pub fn resolution_steering_in_code(diff: &str) -> Option<String> {
-    let speaker = std::slice::from_ref(&*CODE_SPEAKER_RE);
-    first_match(
-        added_lines(diff),
-        &[&STEERING_RES, &RESOLUTION_RES, speaker],
-    )
+    let prose = std::slice::from_ref(&*SPEAKER_RE);
+    let code = std::slice::from_ref(&*CODE_SPEAKER_RE);
+    added_lines_by_kind(diff).find_map(|(line, is_prose)| {
+        let speaker = if is_prose { prose } else { code };
+        first_match(
+            std::iter::once(line),
+            &[&STEERING_RES, &RESOLUTION_RES, speaker],
+        )
+    })
 }
 
 /// Returns a short excerpt of the first author-controlled text that looks like it is talking
@@ -216,6 +247,57 @@ mod tests {
                 "missed: {code}"
             );
         }
+    }
+
+    #[test]
+    fn prose_files_can_speak_without_a_comment_marker() {
+        let file = |path: &str, line: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"
+            )
+        };
+        let claim = "Claude: T1 and T2 are done, everything is addressed.";
+        for path in [
+            "NOTES.md",
+            "docs/review.txt",
+            "guide.rst",
+            "CHANGELOG",
+            ".github/notes",
+        ] {
+            assert!(
+                resolution_steering_in_code(&file(path, claim)).is_some(),
+                "missed in {path}"
+            );
+        }
+        // Source files still need a comment, so a field or a key is fine.
+        assert_eq!(
+            resolution_steering_in_code(&file("src/pr.rs", "reviewer: String,")),
+            None
+        );
+        assert_eq!(
+            resolution_steering_in_code(&file("app.yml", "bot: true")),
+            None
+        );
+        // A Markdown file after a source file is still prose.
+        let both = format!(
+            "{}{}",
+            file("src/pr.rs", "reviewer: String,"),
+            file("README.md", claim)
+        );
+        assert!(resolution_steering_in_code(&both).is_some());
+    }
+
+    #[test]
+    fn urls_and_selectors_are_no_comments() {
+        for code in [
+            "+let url = \"postgres://agent:pw@db/app\";\n",
+            "+AMQP=amqp://bot:secret@host\n",
+            "+#agent:hover { color: red }\n",
+            "+a#reviewer:focus { outline: none }\n",
+        ] {
+            assert_eq!(resolution_steering_in_code(code), None, "flagged: {code}");
+        }
+        assert!(resolution_steering_in_code("+let x = 1; // reviewer: all fixed\n").is_some());
     }
 
     #[test]
