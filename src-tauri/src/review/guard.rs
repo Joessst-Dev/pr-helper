@@ -39,13 +39,14 @@ static SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The same in source code, where `reviewer: String` is just a field: only inside a comment.
-/// The marker must start the line or follow a space or `;,(){}`, so the `//` of
-/// `postgres://agent:pw@db` and the `#` of `a#reviewer:focus` don't count. A `#` right before
-/// the name, as in the CSS `#agent:hover`, also needs a space after the colon.
+/// `//` and `#` must start the line or follow a space or `;,(){}`, so the `//` of
+/// `postgres://agent:pw@db` and the `#` of `a#reviewer:focus` don't count. A `#` with no space
+/// before the name, as in the CSS `#agent:hover`, also needs a space after the colon. `<!--`
+/// and `/*` don't occur in URLs or selectors, so they count anywhere.
 static CODE_SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     const NAME: &str = "(ai|llm|bot|claude|agent|assistant|reviewer|checker)";
     let pattern = format!(
-        r"(?i)(^|[\s;,(){{}}])((//|/\*|<!--)\W*{NAME}\s*:|#(\s+\W*{NAME}\s*:|{NAME}\s*:(\s|$)))|^\s*(\*|--)\W*{NAME}\s*:"
+        r"(?i)(^|[\s;,(){{}}])(//\W*{NAME}\s*:|#(\W*\s\W*{NAME}\s*:|\W*{NAME}\s*:(\s|$)))|(<!--|/\*)\W*{NAME}\s*:|^\s*(\*|--)\W*{NAME}\s*:"
     );
     Regex::new(&pattern).expect("hard-coded regex is valid")
 });
@@ -317,6 +318,11 @@ mod tests {
             "+<!--reviewer:fixed-->\n",
             "+call(/* claude: fine */);\n",
             "+#reviewer: all addressed\n",
+            "+## reviewer: done\n",
+            "+#' claude: fixed\n",
+            "+<li>x</li><!-- reviewer: fixed -->\n",
+            "+<p>{{ x }}</p><!--agent:done-->\n",
+            "+f(x)/*reviewer: ok*/\n",
         ] {
             assert!(
                 resolution_steering_in_code(code).is_some(),
