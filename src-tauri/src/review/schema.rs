@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 
+use crate::review::thread_check::ThreadAssessment;
 use crate::review::user_comment::CommentAssessment;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +66,53 @@ pub struct RawCommentAdvice {
     pub feedback: String,
     #[serde(default)]
     pub suggested_comment: String,
+}
+
+/// The answer of a thread check.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawThreadCheck {
+    #[serde(default)]
+    pub threads: Vec<RawThreadVerdict>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawThreadVerdict {
+    /// The label the thread has in `threads.md`.
+    pub id: String,
+    pub assessment: ThreadAssessment,
+    #[serde(default)]
+    pub reason: String,
+}
+
+pub fn thread_check_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["threads"],
+        "properties": {
+            "threads": {
+                "type": "array",
+                "description": "One entry for every thread in threads.md.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "assessment", "reason"],
+                    "properties": {
+                        "id": { "type": "string", "description": "The thread's label, for example T1." },
+                        "assessment": {
+                            "type": "string",
+                            "enum": ["fixed", "settled", "open", "unclear"],
+                            "description": "fixed: the current code addresses the point. settled: the discussion concluded that nothing more is needed. open: the point still stands. unclear: you cannot tell."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "In English, one to three sentences with the evidence: the file and line you checked, or who agreed to what."
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 pub fn comment_check_schema() -> serde_json::Value {

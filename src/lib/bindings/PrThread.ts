@@ -16,4 +16,12 @@ resolved: boolean | null,
 /**
  * The code it points at has changed since (GitHub only).
  */
-outdated: boolean, comments: Array<PrComment>, };
+outdated: boolean, 
+/**
+ * The connected account may resolve it.
+ */
+canResolve: boolean, 
+/**
+ * The forge has more comments in this thread than were loaded.
+ */
+truncated: boolean, comments: Array<PrComment>, };

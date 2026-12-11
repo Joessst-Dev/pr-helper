@@ -7,7 +7,7 @@ use super::Ticket;
 /// Free text goes into fences so ticket content can't pose as structure of this file. The
 /// fence is longer than any run of tildes in the text, so no line of it can close the fence
 /// (a closing fence needs at least as many), and the text stays as written.
-fn fenced(out: &mut String, text: &str) {
+pub(crate) fn fenced(out: &mut String, text: &str) {
     let text = text.trim();
     let longest = text.split(|c| c != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat((longest + 1).max(4));

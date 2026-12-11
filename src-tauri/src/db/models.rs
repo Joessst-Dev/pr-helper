@@ -229,6 +229,10 @@ pub struct PrThread {
     pub resolved: Option<bool>,
     /// The code it points at has changed since (GitHub only).
     pub outdated: bool,
+    /// The connected account may resolve it.
+    pub can_resolve: bool,
+    /// The forge has more comments in this thread than were loaded.
+    pub truncated: bool,
     pub comments: Vec<PrComment>,
 }
 

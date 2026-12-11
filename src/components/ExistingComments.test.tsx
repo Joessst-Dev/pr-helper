@@ -30,6 +30,8 @@ const thread = (id: string, overrides: Partial<PrThread> = {}): PrThread => ({
   line: null,
   resolved: null,
   outdated: false,
+  canResolve: false,
+  truncated: false,
   comments: [comment(`${id}-1`)],
   ...overrides,
 });

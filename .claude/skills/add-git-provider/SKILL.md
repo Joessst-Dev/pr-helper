@@ -16,6 +16,8 @@ Reference implementations: `src-tauri/src/providers/github.rs` and `gitlab.rs`. 
    - `get_pr`: must fill `clone_url`, `head_sha`, `base_sha` (and `start_sha` if the forge needs it for positions) and `state`. The watcher relies on `head_sha` + `state`.
    - `post_review(ReviewSubmission)`: inline comments use `InlineComment` (`path`/`old_path`, `line`, optional `start_line`, `side`, and both `new_line`/`old_line` for context lines). If the forge rejects a position, **fold** the comment into the review body with `fold_comment` and report it in `PostResult.folded`. Never drop a comment silently.
    - `approve`: pin it to the reviewed head SHA if the API allows, so a newer push doesn't get approved.
+   - `list_comments`: threads with `resolved` (`None` when not resolvable), `can_resolve` for the connected account, and `truncated` when a thread has more comments than loaded. The thread check only judges threads it sees in full.
+   - `resolve_thread`: mark one thread resolved by the id `list_comments` returned. Validate the id before it goes into a URL, and fail unless the forge confirms it is resolved.
    - `git_auth_header`: `basic_auth_header(user, token)` with the forge's expected username.
    - `pr_fetch_ref`: the ref that holds the PR head on the base repo (forks!).
    - `find_repo`: a repository by its path in any case, returning the forge's spelling (the same as `PullRequest::repo`, so the clone is shared with reviews) and the HTTPS clone URL from the API (used by the skill writing chat). Never build that URL from the configured base URL, the token is sent to it.
@@ -31,5 +33,5 @@ Reference implementations: `src-tauri/src/providers/github.rs` and `gitlab.rs`. 
 
 ## Tests (required)
 
-- wiremock tests for: list mapping, including pagination and review-requested/authored flags; `get_pr` mapping, including merged/closed state; inline comment payload, including a multi-line range and a suggestion; folding on a rejected position; approve payload.
+- wiremock tests for: list mapping, including pagination and review-requested/authored flags; `get_pr` mapping, including merged/closed state; inline comment payload, including a multi-line range and a suggestion; folding on a rejected position; approve payload; thread mapping (`can_resolve`, `truncated`) and `resolve_thread`, including a refused one.
 - Then run the `verify-changes` skill. Mention in the summary that the provider has only been tested against mocks until it's tried against a real server.

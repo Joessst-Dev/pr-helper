@@ -15,6 +15,7 @@ import { jiraToMarkdown } from "../lib/jiraMarkup";
 import { useStartReview } from "../lib/useStartReview";
 import { Markdown } from "../components/Markdown";
 import { ExistingComments } from "../components/ExistingComments";
+import { ThreadCheck } from "../components/ThreadCheck";
 import { PrReviewBadges, ReviewStatusBadge } from "../components/badges";
 import { Badge, Button, Card, ErrorBanner, PageHeader, Spinner } from "../components/ui";
 
@@ -122,6 +123,7 @@ export function PrDetailPage() {
           )}
           <section>
             <SectionTitle icon={<MessagesSquare className="size-3.5" />}>Comments</SectionTitle>
+            {pr.state === "open" && <ThreadCheck serverId={serverId} projectId={projectId} number={number} />}
             <ExistingComments serverId={serverId} projectId={projectId} number={number} webUrl={pr.webUrl} />
           </section>
         </div>

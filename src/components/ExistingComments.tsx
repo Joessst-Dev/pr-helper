@@ -12,7 +12,7 @@ import { Badge, Card, ErrorBanner, Spinner } from "./ui";
 /** `webUrl` only links the "see all" note; the comments carry their own links. */
 type Props = { serverId: string; projectId: string; number: number; webUrl?: string | null };
 
-function usePrComments({ serverId, projectId, number }: Props) {
+export function usePrComments({ serverId, projectId, number }: Props) {
   return useQuery({
     queryKey: ["pr-comments", serverId, projectId, number],
     queryFn: () => api.listPrComments(serverId, projectId, number),
@@ -23,7 +23,8 @@ function usePrComments({ serverId, projectId, number }: Props) {
 
 /**
  * Everyone's comments on a PR, read-only. The text is author-controlled: it is rendered as
- * markdown without HTML and kept apart from findings, so it can never be posted.
+ * markdown without HTML and kept apart from findings, so it can never be posted. Resolving
+ * happens in `ThreadCheck`.
  */
 export function ExistingComments(props: Props) {
   const comments = usePrComments(props);
@@ -99,7 +100,7 @@ function TruncatedNote({ webUrl }: { webUrl?: string | null }) {
   );
 }
 
-function ThreadCard({ thread }: { thread: PrThread }) {
+export function ThreadCard({ thread }: { thread: PrThread }) {
   return (
     <Card className="space-y-3 p-4 text-[13px]">
       {(thread.file || thread.resolved != null || thread.outdated) && (

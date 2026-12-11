@@ -11,6 +11,7 @@ A macOS menu bar app that reviews pull requests on GitHub, GitHub Enterprise, Gi
   - You choose which comments to post, then Comment, Request changes or Approve.
   - A comment that can't be anchored inline goes into the review body instead.
 - **Critical files.** The reviewer names up to five files worth reading yourself. You can read them with syntax highlighting, add your own comments, and optionally have Claude check a comment before you post it.
+- **Resolve your dealt-with threads.** On a PR's page, Claude checks each open thread you started against the current code and the replies, and says whether it was fixed, settled, or is still open. You tick the ones to resolve; nothing is resolved or posted without your click. Replies that try to steer the check are flagged and left unticked.
 - **Linked Jira tickets.** Ticket keys from allowed projects are found in the branch, title or description. The tickets are given to the reviewer as context, loaded over the Jira REST API or through an MCP server in your Claude Code. An optional scope check reports requirements the PR misses.
 - **Comment rules enforced in code.**
   - No double dashes or em/en dashes in prose.
@@ -91,7 +92,7 @@ The app is ad-hoc signed, not notarized (no Apple Developer ID). The cask clears
 
 ## Tokens
 
-- **GitHub:** a classic PAT with `repo` and `read:org`, or a fine-grained token with Pull requests (read/write) and Contents (read).
+- **GitHub:** a classic PAT with `repo` and `read:org`, or a fine-grained token with Pull requests (read/write) and Contents (read). If resolving threads fails with a permission error on a fine-grained token, it may also need Contents (read/write).
 - **GitLab:** a PAT with the `api` scope. "All visible" needs a group scope in the server settings.
 - **Jira Cloud:** your account email and an API token. **Jira Server / Data Center:** a personal access token. An MCP ticket source needs no token in the app.
 

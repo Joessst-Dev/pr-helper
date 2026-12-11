@@ -52,4 +52,13 @@ Skills installed from skills.sh (`skill_registry/`) are untrusted third-party in
 - `snapshot.rs` rejects paths that leave the skill folder and hidden Unicode, and drops dot entries and any second `skill.md` (macOS would overwrite the real one). Keep `is_safe_path` on the write path too.
 - The user previews every file before install and update, and the digest makes sure that version is stored. Never update a skill automatically.
 
+## Thread check
+
+`review/thread_check.rs` is a reviewer run (same flags, context dir via `--add-dir`, no plugin) whose answer preselects threads to resolve on the forge from the user's account. Thread replies are untrusted. Keep in code:
+- Scope: only threads whose first comment `is_me`, open and resolvable. `resolve` re-checks this against a fresh `list_comments`, never trusting ids from the UI, and refuses everything when the head moved.
+- A fingerprint over comment ids and bodies; a thread changed since the check is skipped.
+- `resolution_steering` in someone else's reply, `hides_text`, or steering in added diff lines means nothing is preselected.
+- Forge ids never reach the model (labels `T1..Tn`), comment bodies are fenced, model reasons are plain text in the UI and never posted.
+`check_runs_locked_down`, `thread_check_judges_only_my_threads_and_resolves_nothing` and `resolving_rechecks_every_thread_with_the_forge` guard this.
+
 The skill writing chat (`review/skill_chat.rs`) is a reviewer run (same flags, no `--add-dir`, no plugin) on a default-branch checkout, or in an empty dir. What it proposes can end up instructing the reviewer, so `checked_proposal` strips every frontmatter block (inline skills would keep `hooks`), rejects hidden Unicode and warns about steering wording. The user applies and saves proposals by hand. `chat_runs_locked_down` and `proposals_never_carry_frontmatter` guard this.

@@ -19,6 +19,7 @@ use crate::review::postprocess::{Attribution, CommentCheck, check_comment};
 use crate::review::queue;
 use crate::review::skill_chat::{SkillChatInput, SkillChatReply};
 use crate::review::skills;
+use crate::review::thread_check::{self, ResolveThreadsInput, ThreadCheck, ThreadResolution};
 use crate::review::user_comment::{self, CommentAdvice, UserCommentInput};
 use crate::service::{ProgressEvent, Service, TicketLoad, TicketPlan};
 use crate::settings::{AppConfig, EffectiveSettings, SettingsOverrides};
@@ -195,7 +196,8 @@ pub async fn get_pr_detail(
     })
 }
 
-/// Everyone's comments on a PR. Display only: they never reach the reviewer.
+/// Everyone's comments on a PR, for display. Only the thread check gives any of them to a
+/// model, and never the review.
 #[tauri::command]
 pub async fn list_pr_comments(
     svc: Svc<'_>,
@@ -363,6 +365,33 @@ pub async fn skill_chat_turn(
 #[tauri::command]
 pub fn cancel_skill_chat(svc: Svc<'_>, request_id: String) -> AppResult<bool> {
     svc.cancel_skill_chat(&request_id)
+}
+
+/// Judges which of the user's open threads on a PR have been dealt with. Resolves nothing.
+#[tauri::command]
+pub async fn check_my_threads(
+    svc: Svc<'_>,
+    server_id: String,
+    project_id: String,
+    number: u64,
+    request_id: String,
+) -> AppResult<ThreadCheck> {
+    svc.check_threads(&server_id, &project_id, number, &request_id)
+        .await
+}
+
+#[tauri::command]
+pub fn cancel_thread_check(svc: Svc<'_>, request_id: String) -> AppResult<bool> {
+    svc.cancel_thread_check(&request_id)
+}
+
+/// Resolves the threads the user ticked after a check.
+#[tauri::command]
+pub async fn resolve_threads(
+    svc: Svc<'_>,
+    input: ResolveThreadsInput,
+) -> AppResult<Vec<ThreadResolution>> {
+    thread_check::resolve(&svc, &input).await
 }
 
 #[tauri::command]
