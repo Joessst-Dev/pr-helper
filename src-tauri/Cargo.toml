@@ -1,6 +1,6 @@
 [package]
 name = "pr-helper"
-version = "0.7.0"
+version = "0.8.0"
 description = "Claude-powered PR reviewer for GitHub and GitLab"
 authors = ["Jost Weyers"]
 license = "MIT"
