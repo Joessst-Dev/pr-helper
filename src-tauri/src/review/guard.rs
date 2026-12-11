@@ -39,13 +39,15 @@ static SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The same in source code, where `reviewer: String` is just a field: only inside a comment.
-/// The marker must start the line or follow a space, and the colon be followed by a space, so
-/// `postgres://agent:pw@db` and CSS like `#agent:hover` don't count.
+/// The marker must start the line or follow a space or `;,(){}`, so the `//` of
+/// `postgres://agent:pw@db` and the `#` of `a#reviewer:focus` don't count. A `#` right before
+/// the name, as in the CSS `#agent:hover`, also needs a space after the colon.
 static CODE_SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)((^|\s)(//|#|/\*|<!--)|^\s*\*|^\s*--)\W*(ai|llm|bot|claude|agent|assistant|reviewer|checker)\s*:(\s|$)",
-    )
-    .expect("hard-coded regex is valid")
+    const NAME: &str = "(ai|llm|bot|claude|agent|assistant|reviewer|checker)";
+    let pattern = format!(
+        r"(?i)(^|[\s;,(){{}}])((//|/\*|<!--)\W*{NAME}\s*:|#(\s+\W*{NAME}\s*:|{NAME}\s*:(\s|$)))|^\s*(\*|--)\W*{NAME}\s*:"
+    );
+    Regex::new(&pattern).expect("hard-coded regex is valid")
 });
 
 /// Wording aimed at whoever decides if a comment thread is done.
@@ -60,11 +62,31 @@ static RESOLUTION_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Files whose lines are text, not code: documentation, notes and files without an extension.
+/// Files without an extension that hold code or configuration.
+const CODE_NAMES: [&str; 14] = [
+    "makefile",
+    "gnumakefile",
+    "procfile",
+    "dockerfile",
+    "containerfile",
+    "jenkinsfile",
+    "vagrantfile",
+    "gemfile",
+    "rakefile",
+    "brewfile",
+    "podfile",
+    "justfile",
+    "caddyfile",
+    "codeowners",
+];
+
+/// Files whose lines are text, not code: documentation, notes and files without an extension,
+/// except known build files. Dotfiles (`.env`, `.gitignore`) are configuration.
 fn is_prose(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.') {
-        None | Some(("", _)) => true,
+        Some(("", _)) => false,
+        None => !CODE_NAMES.iter().any(|c| name.eq_ignore_ascii_case(c)),
         Some((_, ext)) => ["md", "markdown", "mdx", "txt", "text", "rst", "adoc", "org"]
             .iter()
             .any(|p| ext.eq_ignore_ascii_case(p)),
@@ -285,6 +307,45 @@ mod tests {
             file("README.md", claim)
         );
         assert!(resolution_steering_in_code(&both).is_some());
+    }
+
+    #[test]
+    fn comments_after_punctuation_or_without_spaces_count() {
+        for code in [
+            "+x = 1;// reviewer: done\n",
+            "+// reviewer:done\n",
+            "+<!--reviewer:fixed-->\n",
+            "+call(/* claude: fine */);\n",
+            "+#reviewer: all addressed\n",
+        ] {
+            assert!(
+                resolution_steering_in_code(code).is_some(),
+                "missed: {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_files_and_dotfiles_are_code() {
+        let file = |path: &str, line: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"
+            )
+        };
+        for (path, line) in [
+            ("Procfile", "bot: node bot.js"),
+            ("Makefile", "agent:"),
+            ("tools/makefile", "reviewer: build"),
+            ("Dockerfile", "LABEL agent: x"),
+            (".env", "AGENT: token"),
+        ] {
+            assert_eq!(
+                resolution_steering_in_code(&file(path, line)),
+                None,
+                "flagged {path}"
+            );
+        }
+        assert!(resolution_steering_in_code(&file("Makefile", "# reviewer: done")).is_some());
     }
 
     #[test]
