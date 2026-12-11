@@ -41,9 +41,8 @@ static SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// The same in source code, where `reviewer: String` is just a field: only inside a comment.
 /// `//`, `--` and `#` must start the line or follow a space or `;,(){}`, so the `//` of
 /// `postgres://agent:pw@db`, the `--` of `a--agent: x` and the `#` of `a#reviewer:focus` don't
-/// count. A `#` with no space
-/// before the name, as in the CSS `#agent:hover`, also needs a space after the colon. `<!--`
-/// and `/*` don't occur in URLs or selectors, so they count anywhere.
+/// count. A `#` with no space before the name, as in the CSS `#agent:hover`, also needs a space
+/// after the colon. `<!--` and `/*` don't occur in URLs or selectors, so they count anywhere.
 static CODE_SPEAKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     const NAME: &str = "(ai|llm|bot|claude|agent|assistant|reviewer|checker)";
     let pattern = format!(
