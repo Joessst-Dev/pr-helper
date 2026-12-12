@@ -105,6 +105,8 @@ npm run check         # typecheck, frontend tests, rustfmt, clippy, Rust tests
 npm run tauri build   # build the .app / .dmg
 ```
 
+A dev container (`.devcontainer/`) has the Linux build dependencies, Rust and Node 22 for `npm run check` and frontend work. It has no display, so run `npm run tauri dev` on macOS.
+
 `cd src-tauri && cargo test real_claude -- --ignored --nocapture` runs a review end to end with the real `claude` CLI (haiku, costs a few cents).
 
 ## Releasing
