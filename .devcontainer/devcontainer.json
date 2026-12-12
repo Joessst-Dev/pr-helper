@@ -1,0 +1,36 @@
+{
+  "name": "PR Helper",
+  "build": { "dockerfile": "Dockerfile" },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "stable",
+      "profile": "default",
+      "components": "rust-analyzer,rust-src,rustfmt,clippy"
+    }
+  },
+  // The app is a desktop (macOS) app: the container is for building, `npm run check`
+  // and frontend work. `tauri dev` needs a display, which the container does not have.
+  "forwardPorts": [1420],
+  "portsAttributes": { "1420": { "label": "Vite dev server" } },
+  "mounts": [
+    "source=pr-helper-cargo-registry,target=/usr/local/cargo/registry,type=volume",
+    "source=pr-helper-target,target=${containerWorkspaceFolder}/src-tauri/target,type=volume"
+  ],
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "tauri-apps.tauri-vscode",
+        "rust-lang.rust-analyzer",
+        "vitest.explorer",
+        "bradlc.vscode-tailwindcss"
+      ],
+      "settings": {
+        "rust-analyzer.check.command": "clippy",
+        "editor.formatOnSave": true,
+        "[rust]": { "editor.defaultFormatter": "rust-lang.rust-analyzer" }
+      }
+    }
+  }
+}
